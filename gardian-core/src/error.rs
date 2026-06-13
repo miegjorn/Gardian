@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, Clone)]
 pub enum GardianError {
     #[error("authentication failed: {0}")]
     AuthFailed(String),
@@ -17,7 +17,13 @@ pub enum GardianError {
     #[error("convention error: {0}")]
     Convention(String),
     #[error("io error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(String),
 }
 
 pub type Result<T> = std::result::Result<T, GardianError>;
+
+impl From<std::io::Error> for GardianError {
+    fn from(e: std::io::Error) -> Self {
+        GardianError::Io(e.to_string())
+    }
+}

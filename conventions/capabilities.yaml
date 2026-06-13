@@ -1,0 +1,25 @@
+capabilities:
+  jira_access:
+    secrets: [jira_email, jira_api_token]
+    scope: org
+
+  gitlab_access:
+    secrets: [gitlab_token]
+    scope: org
+
+  github_access:
+    secrets: [github_token]
+    scope: org
+
+  mysql_read:
+    secrets: [db_host, db_port, db_user, db_password]
+    scope: project
+
+  mysql_write:
+    secrets: [db_host, db_port, db_user, db_password]
+    scope: project
+    requires_approval: true
+
+  slack_webhook:
+    secrets: [webhook_url]
+    scope: project
