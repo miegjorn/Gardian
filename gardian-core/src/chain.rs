@@ -1,1 +1,100 @@
-// stub
+use std::sync::Arc;
+use chrono::{Duration, Utc};
+use crate::address::CompositionAddress;
+use crate::auth::{AuthBackend, CallerIdentity};
+use crate::backend::SecretBackend;
+use crate::convention::{CapabilityConvention, CredentialResult, DegradationReason, DisabledCapability};
+use crate::error::Result;
+use crate::types::{AgentToken, CredentialMap, RootToken, SecretPath, TokenId};
+
+pub struct Gardian {
+    auth: Arc<dyn AuthBackend>,
+    backend: Arc<dyn SecretBackend>,
+    convention: CapabilityConvention,
+    org: String,
+    ttl_seconds: i64,
+    refresh_at_remaining: i64,
+}
+
+impl Gardian {
+    pub fn new_embedded(
+        auth: Arc<dyn AuthBackend>,
+        backend: Arc<dyn SecretBackend>,
+        convention: CapabilityConvention,
+        org: String,
+        ttl_seconds: i64,
+        refresh_at_remaining: i64,
+    ) -> Self {
+        Self { auth, backend, convention, org, ttl_seconds, refresh_at_remaining }
+    }
+
+    pub async fn authenticate(&self, identity: CallerIdentity) -> Result<RootToken> {
+        self.auth.authenticate(&identity).await
+    }
+
+    pub async fn issue_agent_token(
+        &self,
+        root: &RootToken,
+        address: &CompositionAddress,
+    ) -> Result<AgentToken> {
+        Ok(AgentToken {
+            id: TokenId::new(),
+            value: uuid::Uuid::new_v4().to_string(),
+            address: address.clone(),
+            issued_at: Utc::now(),
+            expires_at: Utc::now() + Duration::seconds(self.ttl_seconds),
+        })
+    }
+
+    pub async fn resolve_credentials(
+        &self,
+        token: &AgentToken,
+        capability: &str,
+    ) -> CredentialResult {
+        let cap_def = match self.convention.get(capability) {
+            Some(c) => c,
+            None => return CredentialResult::Degraded(vec![DisabledCapability {
+                capability: capability.to_string(),
+                reason: DegradationReason::SecretNotFound,
+                affected_tools: vec![],
+            }]),
+        };
+
+        // Scope check: project-scoped capability needs a project in the address
+        if cap_def.scope == "project" {
+            let has_project = matches!(&token.address,
+                CompositionAddress::Composed { project, .. } if !project.is_empty()
+            );
+            if !has_project {
+                return CredentialResult::Degraded(vec![DisabledCapability {
+                    capability: capability.to_string(),
+                    reason: DegradationReason::ScopeExceeded,
+                    affected_tools: vec![],
+                }]);
+            }
+        }
+
+        let prefix = token.address.scope_prefix(&self.org);
+        let mut map = CredentialMap::new();
+
+        for secret_key in &cap_def.secrets {
+            let path = SecretPath(format!("{}/{}", prefix, secret_key));
+            match self.backend.get(&path).await {
+                Ok(val) => { map.insert(secret_key.clone(), val); }
+                Err(_) => {
+                    return CredentialResult::Degraded(vec![DisabledCapability {
+                        capability: capability.to_string(),
+                        reason: DegradationReason::SecretNotFound,
+                        affected_tools: vec![],
+                    }]);
+                }
+            }
+        }
+
+        CredentialResult::Resolved(map)
+    }
+
+    pub fn needs_refresh(&self, token: &AgentToken) -> bool {
+        token.seconds_remaining() <= self.refresh_at_remaining
+    }
+}
