@@ -1,0 +1,11 @@
+[package]
+name = "gardian-cli"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+gardian-core = { path = "../gardian-core" }
+tokio = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+anyhow = { workspace = true }

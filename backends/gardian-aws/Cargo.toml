@@ -1,0 +1,12 @@
+[package]
+name = "gardian-aws"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+gardian-core = { path = "../../gardian-core" }
+async-trait = { workspace = true }
+aws-config = "1"
+aws-sdk-secretsmanager = "1"
+tokio = { workspace = true }
+anyhow = { workspace = true }
