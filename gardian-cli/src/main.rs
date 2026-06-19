@@ -30,6 +30,7 @@ enum Commands {
         #[command(subcommand)]
         action: commands::audit::AuditCommands,
     },
+    List(commands::list::ListArgs),
 }
 
 #[tokio::main]
@@ -41,5 +42,6 @@ async fn main() -> anyhow::Result<()> {
         Commands::Check { address } => commands::check::run(address).await,
         Commands::Convention { action } => commands::convention::run(action).await,
         Commands::Audit { action } => commands::audit::run(action).await,
+        Commands::List(args) => commands::list::run(args).await,
     }
 }
