@@ -26,6 +26,8 @@ pub async fn post_auth(
     let token = state.gardian.authenticate(identity).await
         .map_err(|_| StatusCode::UNAUTHORIZED)?;
 
+    state.root_tokens.write().await.insert(token.value.clone(), token.clone());
+
     Ok(Json(AuthResponse {
         token_id: token.id.0.clone(),
         value: token.value.clone(),

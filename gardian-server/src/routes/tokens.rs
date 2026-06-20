@@ -1,5 +1,4 @@
 use axum::{extract::State, http::StatusCode, Json};
-use gardian_core::types::RootToken;
 use serde::{Deserialize, Serialize};
 use crate::state::AppState;
 
@@ -23,16 +22,19 @@ pub async fn post_issue_token(
     let address = req.address.parse()
         .map_err(|_| StatusCode::BAD_REQUEST)?;
 
-    // In production, validate root_token against issued tokens store
-    let dummy_root = RootToken {
-        id: gardian_core::types::TokenId::new(),
-        value: req.root_token,
-        expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-        scope: "org".into(),
+    let root = {
+        let store = state.root_tokens.read().await;
+        store.get(&req.root_token).cloned().ok_or(StatusCode::UNAUTHORIZED)?
     };
 
-    let token = state.gardian.issue_agent_token(&dummy_root, &address).await
+    if root.expires_at < chrono::Utc::now() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    let token = state.gardian.issue_agent_token(&root, &address).await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    state.agent_tokens.write().await.insert(token.value.clone(), token.clone());
 
     Ok(Json(AgentTokenResponse {
         token_id: token.id.0,

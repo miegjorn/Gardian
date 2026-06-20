@@ -33,7 +33,12 @@ async fn main() -> anyhow::Result<()> {
         auth, backend, convention, "org".into(), 3600, 300
     ));
     let audit = Arc::new(StdoutAuditWriter);
-    let state = AppState { gardian, audit };
+    let state = AppState {
+        gardian,
+        audit,
+        root_tokens: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+        agent_tokens: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+    };
 
     let app = routes::router(state);
     let port = std::env::var("GARDIAN_PORT")
