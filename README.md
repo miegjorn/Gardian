@@ -258,7 +258,7 @@ Charradissa, etc.).
 |---|---|
 | `address` | `CompositionAddress` — parse, display, `scope_prefix` |
 | `auth` | `AuthBackend` trait, `CallerIdentity` enum, `ApiKeyAuth` impl |
-| `backend` | `SecretBackend` trait, `EnvFileBackend` impl |
+| `backend` | `SecretBackend` trait + impls: `EnvFileBackend`, `JsonFileBackend`, `SubprocessBackend`, `OpenBaoBackend` |
 | `chain` | `Gardian` struct — the main orchestration type |
 | `config` | `GardianConfig` — deserialized from `gardian.toml` |
 | `convention` | `CapabilityConvention`, `CredentialResult`, `DisabledCapability`, `build_motd` |
@@ -282,6 +282,8 @@ let auth = Arc::new(ApiKeyAuth::new(vec![
     ("my-api-key".into(), "org".into()),
 ]));
 let backend = Arc::new(EnvFileBackend::new(".env".into()));
+// Or front OpenBao / Vault (KV v2) — gardian-server picks this automatically when
+// BAO_ADDR is set; see "OpenBao backend" below.
 let convention = CapabilityConvention::from_file(
     std::path::Path::new("conventions/capabilities.yaml")
 )?;
@@ -294,6 +296,30 @@ let gardian = Gardian::new_embedded(
     3600,               // token TTL in seconds
     300,                // refresh window in seconds
 );
+```
+
+### OpenBao backend
+
+`OpenBaoBackend` (`backend/openbao.rs`) fronts an [OpenBao](https://openbao.org) or Vault
+**KV v2** engine over HTTP. A `SecretPath` maps to a KV path under the mount, and `get`
+returns the configured field. Store secrets as `{ "<field>": "<value>" }`, e.g.
+`bao kv put secret/occitan/anthropic value=sk-ant-...`.
+
+`gardian-server` selects it automatically when `BAO_ADDR` is set (otherwise it falls back to
+`EnvFileBackend`):
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `BAO_ADDR` | — | OpenBao address, e.g. `http://openbao:8200`. Unset → use `.env`. |
+| `BAO_TOKEN` | _(empty)_ | token sent as `X-Vault-Token` |
+| `BAO_MOUNT` | `secret` | KV v2 mount |
+| `BAO_FIELD` | `value` | field within the secret to return |
+
+```rust
+use gardian_core::backend::OpenBaoBackend;
+let backend = OpenBaoBackend::from_env()        // None if BAO_ADDR unset
+    .map(|b| Arc::new(b) as Arc<dyn SecretBackend>)
+    .unwrap_or_else(|| Arc::new(EnvFileBackend::new(".env".into())));
 ```
 
 ### gardian-server
