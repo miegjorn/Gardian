@@ -814,7 +814,6 @@ docker build -t ghcr.io/occitan/gardian:latest .
 kind load docker-image ghcr.io/occitan/gardian:latest --name occitan
 ```
 
-> **Known issue:** `gardian-server` currently hardcodes `0.0.0.0:7400` and ignores
-> `GARDIAN_PORT`. The Helm chart targets `7400` to match. Honouring `GARDIAN_PORT` is a
-> tracked follow-up. See `Caissa/docs/install.md` for the full-stack deploy.
+`gardian-server` honours `GARDIAN_PORT` (defaults to `7400`). The server also exposes
+`GET /health` for readiness probes. See `Caissa/docs/install.md` for the full-stack deploy.
 
