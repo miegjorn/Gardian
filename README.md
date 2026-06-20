@@ -776,3 +776,19 @@ async fn test_resolve_jira_credentials() {
 - `HumanOidcAuth` and `WorkloadOidcAuth` implementations
 - Token store in `gardian-server` (currently uses a dummy root token for the `/tokens` endpoint)
 
+---
+
+## Container image
+
+The Docker image builds straight from the repo root with `rust:1.90-slim` as the builder:
+
+```sh
+docker build -t ghcr.io/occitan/gardian:latest .
+# local kind:
+kind load docker-image ghcr.io/occitan/gardian:latest --name occitan
+```
+
+> **Known issue:** `gardian-server` currently hardcodes `0.0.0.0:7400` and ignores
+> `GARDIAN_PORT`. The Helm chart targets `7400` to match. Honouring `GARDIAN_PORT` is a
+> tracked follow-up. See `Caissa/docs/install.md` for the full-stack deploy.
+
