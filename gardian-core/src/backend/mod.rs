@@ -7,6 +7,9 @@ pub use json_file::JsonFileBackend;
 pub mod subprocess;
 pub use subprocess::SubprocessBackend;
 
+pub mod openbao;
+pub use openbao::OpenBaoBackend;
+
 use async_trait::async_trait;
 use crate::error::Result;
 use crate::types::{SecretPath, SecretValue};
