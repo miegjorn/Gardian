@@ -44,5 +44,9 @@ pub async fn post_resolve(
                 motd: Some(format!("degraded capabilities: {}", missing.join(", "))),
             }))
         }
+        CredentialResult::Unavailable(err) => {
+            tracing::error!("credential resolution unavailable: {}", err);
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        }
     }
 }
