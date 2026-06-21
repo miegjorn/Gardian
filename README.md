@@ -258,7 +258,7 @@ Charradissa, etc.).
 |---|---|
 | `address` | `CompositionAddress` — parse, display, `scope_prefix` |
 | `auth` | `AuthBackend` trait, `CallerIdentity` enum, `ApiKeyAuth` impl |
-| `backend` | `SecretBackend` trait + impls: `EnvFileBackend`, `JsonFileBackend`, `SubprocessBackend`, `OpenBaoBackend` |
+| `backend` | `SecretBackend` trait + impls: `EnvFileBackend`, `JsonFileBackend`, `SubprocessBackend`, `OpenBaoBackend` (see [Secret Backends](#secret-backends)) |
 | `chain` | `Gardian` struct — the main orchestration type |
 | `config` | `GardianConfig` — deserialized from `gardian.toml` |
 | `convention` | `CapabilityConvention`, `CredentialResult`, `DisabledCapability`, `build_motd` |
@@ -580,7 +580,12 @@ Commands:
   check      Dry-run credential resolution for an address
   convention Inspect capability conventions
   audit      Search or tail the audit log
+  list       List secret paths from an .env file or the process environment
 ```
+
+> **Implementation status** — `auth`, `token`, `check`, and `audit` are currently stubs
+> that print `not yet implemented` and exit; only `convention` and `list` are functional
+> today. See the deferred items below for tracking.
 
 ### `gardian auth`
 
@@ -627,6 +632,19 @@ mysql_read                     scope=project  secrets=db_host, db_port, db_user,
 gardian audit tail                      # Stream live audit log entries to stdout
 gardian audit search --agent <address>  # Filter audit entries by agent address
 ```
+
+### `gardian list`
+
+```
+gardian list [PREFIX]                   # List secret paths matching PREFIX
+gardian list --env-file <path> [PREFIX] # List from a specific .env file instead of
+                                         # the process environment
+```
+
+Without `--env-file`, lists keys from the process environment whose uppercased,
+`/`-and-`-`-to-`_`-converted form starts with the (similarly converted) `PREFIX`, printing
+them back out in lowercase path form. With `--env-file`, delegates to `EnvFileBackend::list`
+against the given file. `PREFIX` defaults to the empty string (list everything).
 
 ---
 
@@ -697,6 +715,9 @@ pub trait SecretBackend: Send + Sync {
 | Backend | Crate | Backed by |
 |---|---|---|
 | `EnvFileBackend` | `gardian-core` | `.env` key=value files; dev and CI |
+| `JsonFileBackend` | `gardian-core` | A flat JSON object mapping full secret paths to values; `get`/`list` read the file directly (no path transformation, unlike `EnvFileBackend`) |
+| `SubprocessBackend` | `gardian-core` | Shells out to an external command with a `{path}` placeholder (e.g. `"pass show {path}"`, `"vault kv get -field=value {path}"`). `list` is unsupported and always returns empty — the wrapped CLI has no generic listing contract |
+| `OpenBaoBackend` | `gardian-core` | OpenBao / Vault KV v2 over HTTP, selected automatically via `BAO_ADDR` — see [OpenBao backend](#openbao-backend) |
 | `VaultBackend` | `gardian-vault` | HashiCorp Vault KV v2 |
 | `AwsBackend` | `gardian-aws` | AWS Secrets Manager (string secrets) |
 | `KeeperBackend` | planned | Keeper Secrets Manager |
