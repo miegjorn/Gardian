@@ -1,6 +1,3 @@
-mod routes;
-mod state;
-
 use std::sync::Arc;
 use gardian_core::{
     auth::ApiKeyAuth,
@@ -9,7 +6,7 @@ use gardian_core::{
     convention::CapabilityConvention,
     audit::StdoutAuditWriter,
 };
-use state::AppState;
+use gardian_server::{resolve_port, routes, state::AppState};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -41,10 +38,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let app = routes::router(state);
-    let port = std::env::var("GARDIAN_PORT")
-        .ok()
-        .and_then(|p| p.parse::<u16>().ok())
-        .unwrap_or(7400);
+    let port = resolve_port(std::env::var("GARDIAN_PORT").ok());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
     tracing::info!("gardian-server listening on :{}", port);
     axum::serve(listener, app).await?;

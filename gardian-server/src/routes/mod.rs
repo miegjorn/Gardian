@@ -2,11 +2,12 @@ pub mod auth;
 pub mod credentials;
 pub mod tokens;
 
-use axum::{routing::{get, post}, Router};
+use axum::{routing::{get, post}, Json, Router};
+use serde_json::{json, Value};
 use crate::state::AppState;
 
-async fn get_health() -> &'static str {
-    "ok"
+async fn get_health() -> Json<Value> {
+    Json(json!({ "status": "ok" }))
 }
 
 pub fn router(state: AppState) -> Router {
