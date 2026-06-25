@@ -1,3 +1,4 @@
+mod auth_mw;
 mod routes;
 mod state;
 
@@ -9,6 +10,7 @@ use gardian_core::{
     convention::CapabilityConvention,
     audit::StdoutAuditWriter,
 };
+use auth_mw::RootAuth;
 use state::AppState;
 
 #[tokio::main]
@@ -40,7 +42,8 @@ async fn main() -> anyhow::Result<()> {
         agent_tokens: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
     };
 
-    let app = routes::router(state);
+    let root_auth = RootAuth::from_env();
+    let app = routes::router(state, root_auth);
     let port = std::env::var("GARDIAN_PORT")
         .ok()
         .and_then(|p| p.parse::<u16>().ok())
