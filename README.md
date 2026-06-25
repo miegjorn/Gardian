@@ -450,9 +450,18 @@ Exchange an API key for a root token.
 
 ### `POST /tokens`
 
-Issue a scoped agent token from a root token.
+Issue a scoped agent token from a root token. This endpoint is root-privileged:
+callers must present the configured root credential as a bearer token.
+
+**Authentication** — requires `Authorization: Bearer $GARDIAN_ROOT_TOKEN`. The
+presented token is compared against the `GARDIAN_ROOT_TOKEN` environment variable
+in constant time. The endpoint fails closed: if `GARDIAN_ROOT_TOKEN` is unset, or
+the header is missing or does not match, the request is rejected with `401`.
 
 **Request**
+```
+Authorization: Bearer <GARDIAN_ROOT_TOKEN>
+```
 ```json
 {
   "root_token": "a1b2c3d4-...",
@@ -469,7 +478,9 @@ Issue a scoped agent token from a root token.
 }
 ```
 
-**Errors** — `400 Bad Request` (unparseable address), `500 Internal Server Error`.
+**Errors** — `400 Bad Request` (unparseable address), `401 Unauthorized` (missing,
+malformed, or mismatched root bearer token; or `GARDIAN_ROOT_TOKEN` unset),
+`500 Internal Server Error`.
 
 The `address` field is parsed by `CompositionAddress::from_str`. See
 [CompositionAddress](#compositionaddress) for the syntax.
@@ -821,7 +832,7 @@ async fn test_resolve_jira_credentials() {
 - Non-YAML convention file formats
 - KeeperBackend implementation
 - `HumanOidcAuth` and `WorkloadOidcAuth` implementations
-- Token store in `gardian-server` (currently uses a dummy root token for the `/tokens` endpoint)
+- Persistent / multi-token store in `gardian-server` (the `/tokens` endpoint is gated by a single configured root credential, `GARDIAN_ROOT_TOKEN`; per-caller root identities and revocation are not yet modelled)
 
 ---
 
@@ -835,6 +846,14 @@ docker build -t ghcr.io/occitan/gardian:latest .
 kind load docker-image ghcr.io/occitan/gardian:latest --name occitan
 ```
 
-`gardian-server` honours `GARDIAN_PORT` (defaults to `7400`). The server also exposes
-`GET /health` for readiness probes. See `Caissa/docs/install.md` for the full-stack deploy.
+`gardian-server` honours these environment variables:
+
+- `GARDIAN_PORT` — listen port (defaults to `7400`).
+- `GARDIAN_ROOT_TOKEN` — the root credential gating `POST /tokens`. Callers must send
+  it as `Authorization: Bearer <token>`; it is compared in constant time. **If it is
+  unset, `POST /tokens` rejects every request with `401` (fail closed).** Set it to a
+  high-entropy secret resolved from your secret backend, not a hard-coded value.
+
+The server also exposes `GET /health` for readiness probes. See `Caissa/docs/install.md`
+for the full-stack deploy.
 
