@@ -520,9 +520,12 @@ Resolve credentials for a capability using an agent token.
 }
 ```
 
-> Note: `POST /credentials/resolve` returns `501 Not Implemented` in the current build
-> while the agent-token store is being wired up. The embedded mode `Gardian::resolve_credentials`
-> is fully functional and used directly by `gardian-core` consumers.
+**Unauthorized 401** — returned when `agent_token` is unknown or expired.
+
+> Note: an unknown or unmapped `capability` returns the **degraded** response above
+> (HTTP 200, `status: "degraded"`), not a 404 — the agent continues with reduced
+> capability rather than hard-failing. The HTTP route and the embedded
+> `Gardian::resolve_credentials` are both fully functional and covered by tests.
 
 ---
 
