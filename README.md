@@ -324,7 +324,8 @@ let backend = OpenBaoBackend::from_env()        // None if BAO_ADDR unset
 
 ### gardian-server
 
-A standalone `axum` HTTP server. Binds on `:7400` by default. Exposes three endpoints (see
+A standalone `axum` HTTP server. Binds on `:7400` by default (override with `GARDIAN_PORT`).
+Exposes a `GET /health` probe plus three credential endpoints (see
 [HTTP API](#http-api-server-mode)). The server holds an `AppState` with a shared `Arc<Gardian>`
 and an `Arc<dyn AuditWriter>`.
 
@@ -424,7 +425,19 @@ path = "/var/log/gardian/audit.jsonl"
 
 ## HTTP API (server mode)
 
-The server listens on `0.0.0.0:7400`. All endpoints accept and return `application/json`.
+The server listens on `0.0.0.0:$GARDIAN_PORT` (defaults to `7400`). All endpoints accept
+and return `application/json`.
+
+### `GET /health`
+
+Liveness/readiness probe. Takes no body and requires no authentication.
+
+**Response 200**
+```json
+{ "status": "ok" }
+```
+
+---
 
 ### `POST /auth`
 
@@ -857,6 +870,6 @@ kind load docker-image ghcr.io/occitan/gardian:latest --name occitan
   unset, `POST /tokens` rejects every request with `401` (fail closed).** Set it to a
   high-entropy secret resolved from your secret backend, not a hard-coded value.
 
-The server also exposes `GET /health` for readiness probes. See `Caissa/docs/install.md`
-for the full-stack deploy.
+The server also exposes `GET /health` returning `200 application/json {"status":"ok"}`
+for readiness probes. See `Caissa/docs/install.md` for the full-stack deploy.
 

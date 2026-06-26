@@ -3,6 +3,14 @@ name = "gardian-server"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "gardian_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gardian-server"
+path = "src/main.rs"
+
 [dependencies]
 gardian-core = { path = "../gardian-core" }
 tokio = { workspace = true }
