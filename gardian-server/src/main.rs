@@ -6,15 +6,13 @@ use gardian_core::{
     convention::CapabilityConvention,
     audit::StdoutAuditWriter,
 };
-use gardian_server::{resolve_port, routes, state::AppState};
+use gardian_server::{auth_mw::RootAuth, resolve_port, routes, state::AppState};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
-    // Load from gardian.toml in production; use env defaults for now
     let auth = Arc::new(ApiKeyAuth::new(vec![]));
-    // Prefer OpenBao when BAO_ADDR is set; otherwise fall back to the local .env file.
     let backend: Arc<dyn SecretBackend> = match OpenBaoBackend::from_env() {
         Some(b) => {
             tracing::info!("secret backend: OpenBao at {}", std::env::var("BAO_ADDR").unwrap_or_default());
@@ -37,7 +35,8 @@ async fn main() -> anyhow::Result<()> {
         agent_tokens: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
     };
 
-    let app = routes::router(state);
+    let root_auth = RootAuth::from_env();
+    let app = routes::router(state, root_auth);
     let port = resolve_port(std::env::var("GARDIAN_PORT").ok());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
     tracing::info!("gardian-server listening on :{}", port);

@@ -2,19 +2,24 @@ pub mod auth;
 pub mod credentials;
 pub mod tokens;
 
-use axum::{routing::{get, post}, Json, Router};
+use axum::{middleware::from_fn_with_state, routing::{get, post}, Json, Router};
 use serde_json::{json, Value};
+use crate::auth_mw::{require_root_token, RootAuth};
 use crate::state::AppState;
 
 async fn get_health() -> Json<Value> {
     Json(json!({ "status": "ok" }))
 }
 
-pub fn router(state: AppState) -> Router {
+pub fn router(state: AppState, root_auth: RootAuth) -> Router {
+    let protected = Router::new()
+        .route("/tokens", post(tokens::post_issue_token))
+        .route_layer(from_fn_with_state(root_auth, require_root_token));
+
     Router::new()
         .route("/health", get(get_health))
         .route("/auth", post(auth::post_auth))
-        .route("/tokens", post(tokens::post_issue_token))
         .route("/credentials/resolve", post(credentials::post_resolve))
+        .merge(protected)
         .with_state(state)
 }
