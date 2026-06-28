@@ -1,5 +1,8 @@
 use axum::{extract::State, http::StatusCode, Json};
+use chrono::Utc;
+use gardian_core::audit::AuditEntry;
 use gardian_core::convention::CredentialResult;
+use gardian_core::types::{AuditOutcome, CallerContext};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use crate::state::AppState;
@@ -31,12 +34,38 @@ pub async fn post_resolve(
     }
 
     match state.gardian.resolve_credentials(&token, &req.capability).await {
-        CredentialResult::Resolved(map) => Ok(Json(ResolveResponse {
-            status: "resolved".into(),
-            credentials: map.into_iter().map(|(k, v)| (k, v.0)).collect(),
-            motd: None,
-        })),
+        CredentialResult::Resolved(map) => {
+            let entry = AuditEntry {
+                timestamp: Utc::now(),
+                caller: token.address.clone(),
+                caller_context: CallerContext::Daemon { name: "gardian-server".into() },
+                capability: req.capability.clone(),
+                outcome: AuditOutcome::Resolved,
+                secret_paths: vec![],
+                token_id: token.id.clone(),
+            };
+            if let Err(e) = state.audit.write(entry).await {
+                tracing::warn!("audit write failed: {}", e);
+            }
+            Ok(Json(ResolveResponse {
+                status: "resolved".into(),
+                credentials: map.into_iter().map(|(k, v)| (k, v.0)).collect(),
+                motd: None,
+            }))
+        }
         CredentialResult::Degraded(caps) => {
+            let entry = AuditEntry {
+                timestamp: Utc::now(),
+                caller: token.address.clone(),
+                caller_context: CallerContext::Daemon { name: "gardian-server".into() },
+                capability: req.capability.clone(),
+                outcome: AuditOutcome::Degraded,
+                secret_paths: vec![],
+                token_id: token.id.clone(),
+            };
+            if let Err(e) = state.audit.write(entry).await {
+                tracing::warn!("audit write failed: {}", e);
+            }
             let missing: Vec<_> = caps.iter().map(|c| c.capability.as_str()).collect();
             Ok(Json(ResolveResponse {
                 status: "degraded".into(),
