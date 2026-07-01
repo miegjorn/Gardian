@@ -158,7 +158,8 @@ capabilities:
             .header("content-type", "application/json")
             .body(Body::from(serde_json::to_vec(&body).unwrap()))
             .unwrap();
-        let response = router(state).oneshot(request).await.unwrap();
+        let auth = crate::auth_mw::RootAuth::from_token(None);
+        let response = router(state, auth).oneshot(request).await.unwrap();
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let json = if bytes.is_empty() {

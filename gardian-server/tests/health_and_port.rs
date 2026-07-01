@@ -63,7 +63,8 @@ async fn server_binds_on_gardian_port() {
 
 #[tokio::test]
 async fn health_returns_200_with_ok_json() {
-    let app = routes::router(test_state());
+    let auth = gardian_server::auth_mw::RootAuth::from_env();
+    let app = routes::router(test_state(), auth);
 
     let response = app
         .oneshot(
