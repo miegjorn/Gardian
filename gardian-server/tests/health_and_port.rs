@@ -33,6 +33,7 @@ fn test_state() -> AppState {
         audit: Arc::new(StdoutAuditWriter),
         root_tokens: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
         agent_tokens: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+        oidc: None,
     }
 }
 

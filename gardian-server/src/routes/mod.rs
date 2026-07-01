@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod authorize;
 pub mod credentials;
 pub mod tokens;
 
@@ -19,6 +20,7 @@ pub fn router(state: AppState, root_auth: RootAuth) -> Router {
     Router::new()
         .route("/health", get(get_health))
         .route("/auth", post(auth::post_auth))
+        .route("/authorize", post(authorize::post_authorize))
         .route("/credentials/resolve", post(credentials::post_resolve))
         .merge(protected)
         .with_state(state)
