@@ -1,0 +1,154 @@
+//! POST /authorize — OIDC identity → scoped RootToken.
+//!
+//! Accepts an Authentik-issued OIDC ID token, validates it, derives Gardian
+//! scopes from the configured policy, and issues a RootToken. Returns 501 when
+//! OIDC is not configured (GARDIAN_OIDC_POLICY_PATH absent or invalid).
+//!
+//! The issued RootToken is stored in the in-memory store and is usable at
+//! POST /tokens (along with GARDIAN_ROOT_TOKEN in the Authorization header).
+
+use axum::{extract::State, http::StatusCode, Json};
+use gardian_core::auth::{AuthBackend, CallerIdentity};
+use serde::{Deserialize, Serialize};
+use crate::state::AppState;
+
+#[derive(Deserialize)]
+pub struct AuthorizeRequest {
+    /// Authentik OIDC ID token (raw JWT string).
+    pub id_token: String,
+}
+
+#[derive(Serialize)]
+pub struct AuthorizeResponse {
+    pub token_id: String,
+    pub value: String,
+    pub expires_at: String,
+    /// Derived Gardian scopes (e.g. `["*"]` or `["workspace:provision"]`).
+    pub scopes: Vec<String>,
+}
+
+pub async fn post_authorize(
+    State(state): State<AppState>,
+    Json(req): Json<AuthorizeRequest>,
+) -> Result<Json<AuthorizeResponse>, StatusCode> {
+    let oidc = state.oidc.as_ref().ok_or(StatusCode::NOT_IMPLEMENTED)?;
+
+    let identity = CallerIdentity::HumanOidc { token: req.id_token };
+
+    let token = oidc.authenticate(&identity).await.map_err(|e| {
+        tracing::warn!("OIDC authentication failed: {}", e);
+        StatusCode::UNAUTHORIZED
+    })?;
+
+    tracing::info!(
+        token_id = %token.id.0,
+        expires_at = %token.expires_at.to_rfc3339(),
+        scopes = %token.scope,
+        "issued RootToken via OIDC"
+    );
+
+    let scopes: Vec<String> = token
+        .scope
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+
+    state.root_tokens.write().await.insert(token.value.clone(), token.clone());
+
+    Ok(Json(AuthorizeResponse {
+        token_id: token.id.0.clone(),
+        value: token.value.clone(),
+        expires_at: token.expires_at.to_rfc3339(),
+        scopes,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::io::Write;
+    use std::sync::Arc;
+
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use gardian_core::audit::StdoutAuditWriter;
+    use gardian_core::auth::{ApiKeyAuth, OidcAuth, OidcPolicy};
+    use gardian_core::backend::EnvFileBackend;
+    use gardian_core::chain::Gardian;
+    use gardian_core::convention::CapabilityConvention;
+    use tempfile::NamedTempFile;
+    use tokio::sync::RwLock;
+    use tower::ServiceExt;
+
+    use crate::auth_mw::RootAuth;
+    use crate::routes::router;
+    use crate::state::AppState;
+
+    fn base_state(oidc: Option<Arc<OidcAuth>>) -> (AppState, NamedTempFile) {
+        let env_file = NamedTempFile::new().unwrap();
+
+        let auth = Arc::new(ApiKeyAuth::new(vec![]));
+        let backend = Arc::new(EnvFileBackend::new(env_file.path().to_path_buf()));
+        let convention = CapabilityConvention::from_yaml("capabilities: {}").unwrap();
+        let gardian = Arc::new(Gardian::new_embedded(
+            auth, backend, convention, "occitan".into(), 3600, 300,
+        ));
+
+        let state = AppState {
+            gardian,
+            audit: Arc::new(StdoutAuditWriter),
+            root_tokens: Arc::new(RwLock::new(HashMap::new())),
+            agent_tokens: Arc::new(RwLock::new(HashMap::new())),
+            oidc,
+        };
+        (state, env_file)
+    }
+
+    async fn post_authorize(state: AppState, body: serde_json::Value) -> StatusCode {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/authorize")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        let auth = RootAuth::from_token(None);
+        router(state, auth).oneshot(request).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn authorize_without_oidc_configured_returns_501() {
+        let (state, _env) = base_state(None);
+        let status = post_authorize(
+            state,
+            serde_json::json!({ "id_token": "anything" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[tokio::test]
+    async fn authorize_with_malformed_jwt_returns_401() {
+        // OidcAuth is wired up but the JWT is malformed → decode_header fails
+        // before any JWKS fetch. This test validates the 401 path without
+        // requiring a real Authentik instance.
+        let policy = OidcPolicy::from_yaml(
+            r#"
+issuer: "https://auth.example.com/"
+audience: "gardian"
+jwks_ttl_seconds: 300
+rules: []
+"#,
+        )
+        .unwrap();
+        let oidc = Arc::new(OidcAuth::new(policy, 3600));
+        let (state, _env) = base_state(Some(oidc));
+
+        let status = post_authorize(
+            state,
+            serde_json::json!({ "id_token": "not.a.valid.jwt" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+}

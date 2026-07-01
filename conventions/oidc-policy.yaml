@@ -1,0 +1,42 @@
+# Gardian OIDC identity → scope mapping policy.
+#
+# Loaded at startup from GARDIAN_OIDC_POLICY_PATH
+# (default: conventions/oidc-policy.yaml).
+#
+# issuer:          Authentik OIDC provider base URL. Must match the `iss` claim
+#                  in ID tokens exactly. Trailing slash is normalised.
+# audience:        The `aud` claim Gardian expects in every ID token. Set to the
+#                  OAuth2 application slug in Authentik.
+# jwks_ttl_seconds: How long to cache the JWKS before re-fetching. 300s (5 min)
+#                  balances freshness vs. key-rotation attack window.
+#
+# rules:           Ordered list of claim → scope mappings. All matching rules
+#                  are applied (additive). An unmatched token receives an empty
+#                  scope set; the issued RootToken degrades downstream.
+#
+# Supported claim types:
+#   sub    — exact match on the OIDC subject identifier
+#   groups — exact match on a single element of the `groups` array claim;
+#             substring matches are intentionally rejected
+
+issuer: "https://authentik.occitane.guilhem/application/o/gardian/"
+audience: "gardian"
+jwks_ttl_seconds: 300
+
+rules:
+  # Occitan admins group → unrestricted scope.
+  # NOTE: "*" is recorded as-is on the RootToken. Scope enforcement on
+  # issue_agent_token is a follow-up (Gardian#11 G-1).
+  - match:
+      claim: groups
+      value: occitan-admins
+    grant:
+      - "*"
+
+  # Operators → provisioning and audit read only.
+  - match:
+      claim: groups
+      value: occitan-operators
+    grant:
+      - workspace:provision
+      - audit:read

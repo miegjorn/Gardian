@@ -147,6 +147,7 @@ capabilities:
             audit: Arc::new(StdoutAuditWriter),
             root_tokens: Arc::new(RwLock::new(HashMap::new())),
             agent_tokens: Arc::new(RwLock::new(agent_tokens)),
+            oidc: None,
         };
         (state, env_file)
     }
