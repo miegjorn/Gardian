@@ -4,6 +4,7 @@ use gardian_core::{
     backend::{EnvFileBackend, OpenBaoBackend, SecretBackend},
     chain::Gardian,
     convention::CapabilityConvention,
+    token_store::{MemoryTokenStore, OpenBaoTokenStore, TokenStore},
 };
 use gardian_server::{auth_mw::RootAuth, resolve_port, routes, state::AppState};
 use std::sync::Arc;
@@ -102,11 +103,46 @@ async fn main() -> anyhow::Result<()> {
         auth, backend, convention, org, 3600, 300,
     ));
     let audit = Arc::new(StdoutAuditWriter);
+
+    // Token store — GARDIAN_TOKEN_STORE=openbao persists tokens in OpenBao KV (restart-safe,
+    // revocable); anything else (default) keeps them in memory. Fail closed at startup if the
+    // OpenBao store is requested but unusable.
+    let tokens: Arc<dyn TokenStore> = match std::env::var("GARDIAN_TOKEN_STORE").as_deref() {
+        Ok("openbao") => {
+            let store = OpenBaoTokenStore::from_env()
+                .ok_or_else(|| anyhow::anyhow!("GARDIAN_TOKEN_STORE=openbao requires BAO_ADDR"))?;
+            store
+                .health_check()
+                .await
+                .map_err(|e| anyhow::anyhow!("token store (OpenBao) unusable: {}", e))?;
+            tracing::info!("token store: OpenBao (persistent, revocable)");
+            Arc::new(store)
+        }
+        _ => {
+            tracing::warn!(
+                "token store: in-memory; tokens are lost on restart (set GARDIAN_TOKEN_STORE=openbao)"
+            );
+            Arc::new(MemoryTokenStore::new())
+        }
+    };
+    {
+        let tokens = tokens.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
+            loop {
+                tick.tick().await;
+                match tokens.purge_expired().await {
+                    Ok(n) if n > 0 => tracing::info!(purged = n, "purged expired tokens"),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("token purge failed: {}", e),
+                }
+            }
+        });
+    }
     let state = AppState {
         gardian,
         audit,
-        root_tokens: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        agent_tokens: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+        tokens,
         oidc,
     };
 
@@ -115,6 +151,10 @@ async fn main() -> anyhow::Result<()> {
     let port = resolve_port(std::env::var("GARDIAN_PORT").ok());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
     tracing::info!(port = port, "gardian-server listening");
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

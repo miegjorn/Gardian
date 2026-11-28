@@ -24,17 +24,15 @@ pub async fn post_resolve(
     State(state): State<AppState>,
     Json(req): Json<ResolveRequest>,
 ) -> Result<Json<ResolveResponse>, StatusCode> {
-    let token = {
-        let store = state.agent_tokens.read().await;
-        store
-            .get(&req.agent_token)
-            .cloned()
-            .ok_or(StatusCode::UNAUTHORIZED)?
-    };
-
-    if token.is_expired() {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+    let token = state
+        .tokens
+        .get_agent(&req.agent_token)
+        .await
+        .map_err(|e| {
+            tracing::error!("token store error: {}", e);
+            StatusCode::SERVICE_UNAVAILABLE
+        })?
+        .ok_or(StatusCode::UNAUTHORIZED)?;
 
     match state
         .gardian
@@ -98,7 +96,6 @@ mod tests {
     //! The core resolver is covered by gardian-core/tests/chain_tests.rs; these
     //! exercise the full axum route — request deserialization, token auth, and
     //! the resolved/degraded response shape consumed by the Cor client.
-    use std::collections::HashMap;
     use std::io::Write;
     use std::sync::Arc;
 
@@ -110,9 +107,9 @@ mod tests {
     use gardian_core::backend::EnvFileBackend;
     use gardian_core::chain::Gardian;
     use gardian_core::convention::CapabilityConvention;
+    use gardian_core::token_store::{MemoryTokenStore, TokenStore};
     use gardian_core::types::{AgentToken, TokenId};
     use tempfile::NamedTempFile;
-    use tokio::sync::RwLock;
     use tower::ServiceExt; // for `oneshot`
 
     use crate::routes::router;
@@ -123,7 +120,7 @@ mod tests {
     /// Builds an AppState whose token store already holds one valid, non-expired
     /// agent token addressed at `fondament/app-architect`, backed by an env file
     /// carrying the `jira_access` secrets.
-    fn test_state() -> (AppState, NamedTempFile) {
+    async fn test_state() -> (AppState, NamedTempFile) {
         let mut env_file = NamedTempFile::new().unwrap();
         writeln!(
             env_file,
@@ -163,14 +160,13 @@ capabilities:
             issued_at: Utc::now(),
             expires_at: Utc::now() + Duration::seconds(3600),
         };
-        let mut agent_tokens = HashMap::new();
-        agent_tokens.insert(TOKEN.to_string(), agent_token);
+        let tokens = MemoryTokenStore::new();
+        tokens.put_agent(&agent_token, None).await.unwrap();
 
         let state = AppState {
             gardian,
             audit: Arc::new(StdoutAuditWriter),
-            root_tokens: Arc::new(RwLock::new(HashMap::new())),
-            agent_tokens: Arc::new(RwLock::new(agent_tokens)),
+            tokens: Arc::new(tokens),
             oidc: None,
         };
         (state, env_file)
@@ -202,7 +198,7 @@ capabilities:
 
     #[tokio::test]
     async fn resolve_known_capability_returns_credentials() {
-        let (state, _env) = test_state();
+        let (state, _env) = test_state().await;
         let (status, body) = post_resolve_request(
             state,
             serde_json::json!({ "agent_token": TOKEN, "capability": "jira_access" }),
@@ -217,7 +213,7 @@ capabilities:
 
     #[tokio::test]
     async fn resolve_with_unknown_token_is_unauthorized() {
-        let (state, _env) = test_state();
+        let (state, _env) = test_state().await;
         let (status, _body) = post_resolve_request(
             state,
             serde_json::json!({ "agent_token": "not-a-real-token", "capability": "jira_access" }),
@@ -233,7 +229,7 @@ capabilities:
         // degradation model: an unknown/missing capability returns 200 with
         // status "degraded" so the agent runs with reduced capability rather
         // than hard-failing. This test pins that real behaviour.
-        let (state, _env) = test_state();
+        let (state, _env) = test_state().await;
         let (status, body) = post_resolve_request(
             state,
             serde_json::json!({ "agent_token": TOKEN, "capability": "no_such_capability" }),

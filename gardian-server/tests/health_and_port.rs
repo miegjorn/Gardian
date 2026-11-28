@@ -1,6 +1,5 @@
 //! Regression tests for issue #3: honour `GARDIAN_PORT` and serve `GET /health`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -31,8 +30,7 @@ fn test_state() -> AppState {
     AppState {
         gardian,
         audit: Arc::new(StdoutAuditWriter),
-        root_tokens: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
-        agent_tokens: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+        tokens: Arc::new(gardian_core::token_store::MemoryTokenStore::new()),
         oidc: None,
     }
 }
