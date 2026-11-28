@@ -13,6 +13,8 @@ struct Inner {
     root: HashMap<String, RootToken>,
     /// value -> (token, issuing root id)
     agent: HashMap<String, (AgentToken, Option<TokenId>)>,
+    /// replay key -> retain until
+    used_id_tokens: HashMap<String, chrono::DateTime<Utc>>,
 }
 
 /// Process-local store. Tokens are lost on restart.
@@ -110,12 +112,29 @@ impl TokenStore for MemoryTokenStore {
         Ok(RevokeOutcome::NotFound)
     }
 
+    async fn consume_id_token(
+        &self,
+        key: &str,
+        retain_until: chrono::DateTime<Utc>,
+    ) -> Result<bool> {
+        let mut g = self.inner.write().await;
+        let now = Utc::now();
+        match g.used_id_tokens.get(key) {
+            Some(until) if *until > now => Ok(false),
+            _ => {
+                g.used_id_tokens.insert(key.to_string(), retain_until);
+                Ok(true)
+            }
+        }
+    }
+
     async fn purge_expired(&self) -> Result<usize> {
         let now = Utc::now();
         let mut g = self.inner.write().await;
-        let before = g.root.len() + g.agent.len();
+        let before = g.root.len() + g.agent.len() + g.used_id_tokens.len();
         g.root.retain(|_, t| t.expires_at > now);
         g.agent.retain(|_, (t, _)| !t.is_expired());
-        Ok(before - g.root.len() - g.agent.len())
+        g.used_id_tokens.retain(|_, until| *until > now);
+        Ok(before - g.root.len() - g.agent.len() - g.used_id_tokens.len())
     }
 }

@@ -97,6 +97,29 @@ impl OpenBaoTokenStore {
         Ok(())
     }
 
+    /// Create-only write using KV v2 check-and-set (`cas: 0`): succeeds only if the key does not
+    /// exist (or was hard-deleted). Atomic on the server, so it is race-free across replicas.
+    /// Returns `Ok(false)` when the key already exists.
+    async fn put_if_absent(&self, rel: &str, data: &Value) -> Result<bool> {
+        let resp = self
+            .client
+            .post(self.data_url(rel))
+            .header("X-Vault-Token", &self.token)
+            .json(&json!({ "options": { "cas": 0 }, "data": data }))
+            .send()
+            .await
+            .map_err(unavailable)?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(true);
+        }
+        let body = resp.text().await.unwrap_or_default();
+        if status == StatusCode::BAD_REQUEST && body.contains("check-and-set") {
+            return Ok(false);
+        }
+        Err(unavailable(format!("cas write {} -> {}", rel, status)))
+    }
+
     async fn get(&self, rel: &str) -> Result<Option<Value>> {
         let resp = self
             .client
@@ -337,6 +360,29 @@ impl TokenStore for OpenBaoTokenStore {
 
     /// Continues past per-record errors so one bad record cannot stall the sweep; returns the
     /// number removed, or the first error if nothing could be purged because of errors.
+    async fn consume_id_token(&self, key: &str, retain_until: DateTime<Utc>) -> Result<bool> {
+        if !valid_hash(key) {
+            return Err(GardianError::AuthFailed("invalid replay key".into()));
+        }
+        // An expired leftover record (not yet purged) must not block a legitimately new token
+        // that happens to share the key; replace it, then fall through to create-only.
+        let rel = format!("by-jti/{}", key);
+        if let Some(rec) = self.get(&rel).await? {
+            let stale = rec
+                .get("retain_until")
+                .and_then(|v| v.as_str())
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|d| d.with_timezone(&Utc) <= Utc::now())
+                .unwrap_or(false);
+            if !stale {
+                return Ok(false);
+            }
+            self.delete(&rel).await?;
+        }
+        self.put_if_absent(&rel, &json!({ "retain_until": retain_until.to_rfc3339() }))
+            .await
+    }
+
     async fn purge_expired(&self) -> Result<usize> {
         let now = Utc::now();
         let mut n = 0;
@@ -372,6 +418,43 @@ impl TokenStore for OpenBaoTokenStore {
                     tracing::warn!("token purge: skipping record: {}", e);
                     first_err.get_or_insert(e);
                 }
+            }
+        }
+        // Single-use ID-token records (Gardian#29): forget them once past their retention time.
+        match self.list("by-jti").await {
+            Ok(keys) => {
+                for key in keys {
+                    let k = key.trim_end_matches('/').to_string();
+                    if !valid_hash(&k) {
+                        continue;
+                    }
+                    let rel = format!("by-jti/{}", k);
+                    let expired = match self.get(&rel).await {
+                        Ok(Some(rec)) => rec
+                            .get("retain_until")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                            .map(|d| d.with_timezone(&Utc) <= now)
+                            .unwrap_or(false),
+                        Ok(None) => false,
+                        Err(e) => {
+                            tracing::warn!("token purge: skipping jti record: {}", e);
+                            first_err.get_or_insert(e);
+                            continue;
+                        }
+                    };
+                    if expired {
+                        match self.delete(&rel).await {
+                            Ok(()) => n += 1,
+                            Err(e) => {
+                                first_err.get_or_insert(e);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                first_err.get_or_insert(e);
             }
         }
         match first_err {

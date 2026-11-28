@@ -10,6 +10,12 @@
 # jwks_ttl_seconds: How long to cache the JWKS before re-fetching. 300s (5 min)
 #                  balances freshness vs. key-rotation attack window.
 #
+# min_remaining_seconds: Reject ID tokens with fewer than this many seconds left before `exp`
+#                  (default 30). Avoids minting a useless, nearly-expired RootToken.
+#
+# ID tokens are SINGLE-USE: Gardian records the `jti` (or a hash of the token if there is no
+# `jti`) in its token store until `exp` + 120 s and answers 401 to any reuse (Gardian#29).
+#
 # rules:           Ordered list of claim → scope mappings. All matching rules
 #                  are applied (additive). An unmatched token receives an empty
 #                  scope set; the issued RootToken degrades downstream.

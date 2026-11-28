@@ -14,7 +14,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use gardian_core::auth::{AuthBackend, CallerIdentity};
+use gardian_core::auth::CallerIdentity;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 
@@ -46,14 +46,38 @@ pub async fn post_authorize(
 
     let audit = IssuanceAudit::new("oidc", connect.map(|ConnectInfo(a)| a));
 
-    let token = match oidc.authenticate(&identity).await {
-        Ok(t) => t,
+    let result = match oidc.authenticate_detailed(&identity).await {
+        Ok(r) => r,
         Err(e) => {
             tracing::warn!("OIDC authentication failed: {}", e);
             audit.denied(&state, IssuanceAudit::reason(&e)).await;
             return Err(StatusCode::UNAUTHORIZED);
         }
     };
+
+    let token = result.token;
+
+    // Single use (Gardian#29): the first exchange of a validated ID token wins; every later one
+    // is a replay. Fail closed if the store cannot say.
+    let retain_until = result.id_token_exp
+        + chrono::Duration::seconds(gardian_core::auth::REPLAY_RETENTION_SKEW_SECONDS);
+    match state
+        .tokens
+        .consume_id_token(&result.replay_key, retain_until)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::warn!("OIDC ID token replay rejected");
+            audit.denied(&state, "replay").await;
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        Err(e) => {
+            tracing::error!("token store error (replay check): {}", e);
+            audit.denied(&state, "store_error").await;
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
 
     // Audit first (links the validated `sub` to `token_id`): no RootToken is stored or returned
     // without a record.

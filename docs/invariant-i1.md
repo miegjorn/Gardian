@@ -33,7 +33,12 @@ always a human-operator bootstrap path; this document makes that exception expli
 >    (see [transport-security.md](./transport-security.md), Gardian#19).
 > 3. **What they get:** scopes derived only from the policy rules (exact `sub`/`groups` match,
 >    additive). No matching rule ⇒ empty scope set, recorded on the token.
-> 4. **How long:** `expires_at = min(OIDC exp, server max TTL)` (max TTL currently 3600 s).
+> 4. **How long:** `expires_at = min(OIDC exp, server max TTL)` (max TTL currently 3600 s). An ID
+>    token with fewer than `min_remaining_seconds` (policy setting, default 30) left is refused.
+> 4b. **Single use:** each validated ID token can be exchanged **once**. It is tracked by `jti`
+>    (or, if absent, a hash of the token) until `exp` plus the 120 s verification leeway, in the
+>    token store (shared and atomic across replicas with `GARDIAN_TOKEN_STORE=openbao`). Reuse is
+>    `401`, audited as `replay`.
 > 5. **Audit:** every issuance is logged (see "Audit today" below).
 > 6. **Handling:** the returned value is operator-only. It MUST NOT be placed in an agent's
 >    context, prompt, environment, or any Nervi/Matrix message; and MUST NOT be logged.
@@ -99,9 +104,13 @@ today. Obligations on any future caller:
    records no per-caller identity (shared API key), and revocation records only the shared root
    bearer as actor.
 3. **No revocation / persistence** of RootTokens until #26 (#20) merges *and* `GARDIAN_TOKEN_STORE=openbao` is enabled in the deployment.
-4. **ID-token replay and `exp` edge cases.** The same ID token can be exchanged repeatedly until
-   its `exp` (no `jti`/nonce tracking), each time minting a new RootToken. A near-expiry ID token
-   yields a correspondingly short-lived RootToken (fine), but there is no minimum useful TTL.
+4. **ID-token replay (mitigated, #29).** ID tokens are single-use and must have >= 30 s left
+   (configurable). Residual: with the default in-memory store, single-use state is per replica and
+   lost on restart, so a token can be replayed once per restart/replica until `exp`; enable
+   `GARDIAN_TOKEN_STORE=openbao` for shared, restart-proof tracking. A consequence for the operator
+   flow: every `/authorize` call needs a freshly issued ID token, and a retry after a lost response
+   needs a new login. An attacker who obtains an ID token *before* its legitimate use can still
+   use it first.
 5. **No OIDC session introspection or backchannel logout:** a revoked Authentik session still
    yields a valid RootToken until TTL.
 6. **Scope `*` is not enforced at agent-token issuance** (Gardian#11 G-1).

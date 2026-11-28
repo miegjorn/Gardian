@@ -4,6 +4,10 @@ use thiserror::Error;
 pub enum GardianError {
     #[error("authentication failed: {0}")]
     AuthFailed(String),
+    /// Authentication succeeded cryptographically but policy rejected it. The payload is a coarse,
+    /// non-leaking reason (`too-short-lived`, `replay`) suitable for audit.
+    #[error("rejected: {0}")]
+    Rejected(String),
     #[error("token expired")]
     TokenExpired,
     #[error("scope exceeded: capability {capability} not allowed for address {address}")]

@@ -47,6 +47,7 @@ impl Request {
             scopes: None,
             expires_at: None,
             auth_method: Some(self.method.into()),
+            reason: None,
         }
     }
 
@@ -79,6 +80,10 @@ impl Request {
     pub fn reason(err: &gardian_core::error::GardianError) -> &'static str {
         match err {
             gardian_core::error::GardianError::BackendUnavailable(_) => "idp_unavailable",
+            gardian_core::error::GardianError::Rejected(r) if r == "too-short-lived" => {
+                "too-short-lived"
+            }
+            gardian_core::error::GardianError::Rejected(r) if r == "replay" => "replay",
             _ => "invalid_credentials",
         }
     }
@@ -86,7 +91,7 @@ impl Request {
     /// Record a denied attempt. Best effort: the request is already being rejected.
     pub async fn denied(&self, state: &AppState, reason: &str) {
         let mut e = self.base("root:issue", "denied");
-        e.scopes = Some(format!("reason={}", reason));
+        e.reason = Some(reason.to_string());
         if let Err(err) = state.audit.write_admin(e).await {
             tracing::error!("audit write failed for denied issuance: {}", err);
         }

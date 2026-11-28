@@ -101,6 +101,7 @@ pub async fn delete_revoke_token(
         scopes: None,
         expires_at: None,
         auth_method: None,
+        reason: None,
     };
 
     if let Err(e) = state.audit.write_admin(entry("attempt", None, None)).await {
