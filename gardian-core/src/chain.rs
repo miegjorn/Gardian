@@ -1,11 +1,13 @@
-use std::sync::Arc;
-use chrono::{Duration, Utc};
 use crate::address::CompositionAddress;
 use crate::auth::{AuthBackend, CallerIdentity};
 use crate::backend::SecretBackend;
-use crate::convention::{CapabilityConvention, CredentialResult, DegradationReason, DisabledCapability};
+use crate::convention::{
+    CapabilityConvention, CredentialResult, DegradationReason, DisabledCapability,
+};
 use crate::error::Result;
 use crate::types::{AgentToken, CredentialMap, RootToken, SecretPath, TokenId};
+use chrono::{Duration, Utc};
+use std::sync::Arc;
 
 pub struct Gardian {
     auth: Arc<dyn AuthBackend>,
@@ -25,7 +27,14 @@ impl Gardian {
         ttl_seconds: i64,
         refresh_at_remaining: i64,
     ) -> Self {
-        Self { auth, backend, convention, org, ttl_seconds, refresh_at_remaining }
+        Self {
+            auth,
+            backend,
+            convention,
+            org,
+            ttl_seconds,
+            refresh_at_remaining,
+        }
     }
 
     pub async fn authenticate(&self, identity: CallerIdentity) -> Result<RootToken> {
@@ -53,11 +62,13 @@ impl Gardian {
     ) -> CredentialResult {
         let cap_def = match self.convention.get(capability) {
             Some(c) => c,
-            None => return CredentialResult::Degraded(vec![DisabledCapability {
-                capability: capability.to_string(),
-                reason: DegradationReason::SecretNotFound,
-                affected_tools: vec![],
-            }]),
+            None => {
+                return CredentialResult::Degraded(vec![DisabledCapability {
+                    capability: capability.to_string(),
+                    reason: DegradationReason::SecretNotFound,
+                    affected_tools: vec![],
+                }])
+            }
         };
 
         // Scope check: project-scoped capability needs a project in the address
@@ -80,7 +91,9 @@ impl Gardian {
         for secret_key in &cap_def.secrets {
             let path = SecretPath(format!("{}/{}", prefix, secret_key));
             match self.backend.get(&path).await {
-                Ok(val) => { map.insert(secret_key.clone(), val); }
+                Ok(val) => {
+                    map.insert(secret_key.clone(), val);
+                }
                 Err(_) => {
                     return CredentialResult::Degraded(vec![DisabledCapability {
                         capability: capability.to_string(),

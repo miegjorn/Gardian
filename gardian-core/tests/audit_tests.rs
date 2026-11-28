@@ -1,13 +1,15 @@
+use chrono::Utc;
 use gardian_core::audit::{AuditEntry, AuditWriter, FileAuditWriter};
 use gardian_core::types::{AuditOutcome, CallerContext, TokenId};
-use chrono::Utc;
 use tempfile::NamedTempFile;
 
 fn sample_entry() -> AuditEntry {
     AuditEntry {
         timestamp: Utc::now(),
         caller: "fondament/app-architect".parse().unwrap(),
-        caller_context: CallerContext::Daemon { name: "charradissa".into() },
+        caller_context: CallerContext::Daemon {
+            name: "charradissa".into(),
+        },
         capability: "jira_access".into(),
         outcome: AuditOutcome::Resolved,
         secret_paths: vec!["acme/org/jira/jira_email".into()],

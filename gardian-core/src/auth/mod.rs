@@ -4,10 +4,10 @@ pub mod oidc;
 pub use api_key::ApiKeyAuth;
 pub use oidc::{OidcAuth, OidcPolicy};
 
-use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use crate::error::Result;
 use crate::types::{RootToken, TokenId};
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, Utc};
 
 #[derive(Debug, Clone)]
 pub enum CallerIdentity {

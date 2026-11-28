@@ -22,9 +22,7 @@ pub async fn run(args: ListArgs) -> anyhow::Result<()> {
         let prefix_upper = args.prefix.to_uppercase().replace(['/', '-'], "_");
         std::env::vars()
             .filter(|(k, _)| k.starts_with(&prefix_upper))
-            .map(|(k, _)| gardian_core::types::SecretPath(
-                k.to_lowercase().replace('_', "/")
-            ))
+            .map(|(k, _)| gardian_core::types::SecretPath(k.to_lowercase().replace('_', "/")))
             .collect()
     };
 

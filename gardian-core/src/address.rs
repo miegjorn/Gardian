@@ -1,7 +1,7 @@
+use crate::error::{GardianError, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
-use crate::error::{GardianError, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CompositionAddress {
@@ -60,14 +60,25 @@ impl FromStr for CompositionAddress {
 impl fmt::Display for CompositionAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CompositionAddress::Role { role, stance_override } => {
+            CompositionAddress::Role {
+                role,
+                stance_override,
+            } => {
                 write!(f, "{}", role)?;
-                if let Some(s) = stance_override { write!(f, "+{}", s)?; }
+                if let Some(s) = stance_override {
+                    write!(f, "+{}", s)?;
+                }
                 Ok(())
             }
-            CompositionAddress::Composed { project, facet, stance } => {
+            CompositionAddress::Composed {
+                project,
+                facet,
+                stance,
+            } => {
                 write!(f, "{}", project)?;
-                if let Some(fa) = facet { write!(f, "/{}", fa)?; }
+                if let Some(fa) = facet {
+                    write!(f, "/{}", fa)?;
+                }
                 write!(f, "+{}", stance)
             }
         }
@@ -78,12 +89,10 @@ impl CompositionAddress {
     pub fn scope_prefix(&self, org: &str) -> String {
         match self {
             CompositionAddress::Role { role, .. } => format!("{}/org/{}", org, role),
-            CompositionAddress::Composed { project, facet, .. } => {
-                match facet {
-                    Some(f) => format!("{}/{}/{}", org, project, f),
-                    None => format!("{}/{}", org, project),
-                }
-            }
+            CompositionAddress::Composed { project, facet, .. } => match facet {
+                Some(f) => format!("{}/{}/{}", org, project, f),
+                None => format!("{}/{}", org, project),
+            },
         }
     }
 }

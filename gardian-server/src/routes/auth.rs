@@ -1,7 +1,7 @@
+use crate::state::AppState;
 use axum::{extract::State, http::StatusCode, Json};
 use gardian_core::auth::CallerIdentity;
 use serde::{Deserialize, Serialize};
-use crate::state::AppState;
 
 #[derive(Deserialize)]
 pub struct AuthRequest {
@@ -19,14 +19,22 @@ pub async fn post_auth(
     State(state): State<AppState>,
     Json(req): Json<AuthRequest>,
 ) -> Result<Json<AuthResponse>, StatusCode> {
-    let identity = req.api_key
+    let identity = req
+        .api_key
         .map(CallerIdentity::ApiKey)
         .ok_or(StatusCode::BAD_REQUEST)?;
 
-    let token = state.gardian.authenticate(identity).await
+    let token = state
+        .gardian
+        .authenticate(identity)
+        .await
         .map_err(|_| StatusCode::UNAUTHORIZED)?;
 
-    state.root_tokens.write().await.insert(token.value.clone(), token.clone());
+    state
+        .root_tokens
+        .write()
+        .await
+        .insert(token.value.clone(), token.clone());
 
     Ok(Json(AuthResponse {
         token_id: token.id.0.clone(),

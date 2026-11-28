@@ -1,7 +1,7 @@
+use crate::address::CompositionAddress;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use crate::address::CompositionAddress;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RootToken {
@@ -40,7 +40,9 @@ impl TokenId {
 }
 
 impl Default for TokenId {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 pub type CapabilityId = String;

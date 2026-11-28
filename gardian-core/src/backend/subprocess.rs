@@ -1,8 +1,8 @@
-use async_trait::async_trait;
-use std::process::Command;
 use crate::backend::SecretBackend;
 use crate::error::{GardianError, Result};
 use crate::types::{SecretPath, SecretValue};
+use async_trait::async_trait;
+use std::process::Command;
 
 /// A secrets backend that shells out to an external command.
 /// `command_template` is a shell command with `{path}` as placeholder.
@@ -12,7 +12,9 @@ pub struct SubprocessBackend {
 }
 
 impl SubprocessBackend {
-    pub fn new(command_template: String) -> Self { Self { command_template } }
+    pub fn new(command_template: String) -> Self {
+        Self { command_template }
+    }
 
     fn build_command(&self, path: &str) -> (String, Vec<String>) {
         let cmd = self.command_template.replace("{path}", path);
@@ -34,9 +36,11 @@ impl SecretBackend for SubprocessBackend {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(GardianError::SecretNotFound(
-                format!("{}: {}", path.0, stderr.trim())
-            ));
+            return Err(GardianError::SecretNotFound(format!(
+                "{}: {}",
+                path.0,
+                stderr.trim()
+            )));
         }
 
         let value = String::from_utf8_lossy(&output.stdout).trim().to_string();

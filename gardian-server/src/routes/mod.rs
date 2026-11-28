@@ -3,10 +3,14 @@ pub mod authorize;
 pub mod credentials;
 pub mod tokens;
 
-use axum::{middleware::from_fn_with_state, routing::{get, post}, Json, Router};
-use serde_json::{json, Value};
 use crate::auth_mw::{require_root_token, RootAuth};
 use crate::state::AppState;
+use axum::{
+    middleware::from_fn_with_state,
+    routing::{get, post},
+    Json, Router,
+};
+use serde_json::{json, Value};
 
 async fn get_health() -> Json<Value> {
     Json(json!({ "status": "ok" }))

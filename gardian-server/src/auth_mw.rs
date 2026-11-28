@@ -42,7 +42,9 @@ impl RootAuth {
     /// Construct directly from a known token (used in tests).
     #[cfg(test)]
     pub fn from_token(token: Option<&str>) -> Self {
-        Self { expected: token.map(Arc::from) }
+        Self {
+            expected: token.map(Arc::from),
+        }
     }
 }
 
@@ -59,9 +61,7 @@ pub fn verify_root_token(expected: Option<&str>, provided: Option<&str>) -> bool
         // `ConstantTimeEq` for byte slices short-circuits on length mismatch
         // (which only leaks length, not content) and is otherwise constant
         // time, so a matching-length wrong guess cannot be timed out.
-        (Some(expected), Some(provided)) => {
-            expected.as_bytes().ct_eq(provided.as_bytes()).into()
-        }
+        (Some(expected), Some(provided)) => expected.as_bytes().ct_eq(provided.as_bytes()).into(),
     }
 }
 

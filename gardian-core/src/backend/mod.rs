@@ -10,9 +10,9 @@ pub use subprocess::SubprocessBackend;
 pub mod openbao;
 pub use openbao::OpenBaoBackend;
 
-use async_trait::async_trait;
 use crate::error::Result;
 use crate::types::{SecretPath, SecretValue};
+use async_trait::async_trait;
 
 #[async_trait]
 pub trait SecretBackend: Send + Sync {

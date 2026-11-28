@@ -7,10 +7,10 @@
 //! The issued RootToken is stored in the in-memory store and is usable at
 //! POST /tokens (along with GARDIAN_ROOT_TOKEN in the Authorization header).
 
+use crate::state::AppState;
 use axum::{extract::State, http::StatusCode, Json};
 use gardian_core::auth::{AuthBackend, CallerIdentity};
 use serde::{Deserialize, Serialize};
-use crate::state::AppState;
 
 #[derive(Deserialize)]
 pub struct AuthorizeRequest {
@@ -33,7 +33,9 @@ pub async fn post_authorize(
 ) -> Result<Json<AuthorizeResponse>, StatusCode> {
     let oidc = state.oidc.as_ref().ok_or(StatusCode::NOT_IMPLEMENTED)?;
 
-    let identity = CallerIdentity::HumanOidc { token: req.id_token };
+    let identity = CallerIdentity::HumanOidc {
+        token: req.id_token,
+    };
 
     let token = oidc.authenticate(&identity).await.map_err(|e| {
         tracing::warn!("OIDC authentication failed: {}", e);
@@ -54,7 +56,11 @@ pub async fn post_authorize(
         .map(String::from)
         .collect();
 
-    state.root_tokens.write().await.insert(token.value.clone(), token.clone());
+    state
+        .root_tokens
+        .write()
+        .await
+        .insert(token.value.clone(), token.clone());
 
     Ok(Json(AuthorizeResponse {
         token_id: token.id.0.clone(),
@@ -67,7 +73,7 @@ pub async fn post_authorize(
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    
+
     use std::sync::Arc;
 
     use axum::body::Body;
@@ -92,7 +98,12 @@ mod tests {
         let backend = Arc::new(EnvFileBackend::new(env_file.path().to_path_buf()));
         let convention = CapabilityConvention::from_yaml("capabilities: {}").unwrap();
         let gardian = Arc::new(Gardian::new_embedded(
-            auth, backend, convention, "occitan".into(), 3600, 300,
+            auth,
+            backend,
+            convention,
+            "occitan".into(),
+            3600,
+            300,
         ));
 
         let state = AppState {
@@ -119,11 +130,7 @@ mod tests {
     #[tokio::test]
     async fn authorize_without_oidc_configured_returns_501() {
         let (state, _env) = base_state(None);
-        let status = post_authorize(
-            state,
-            serde_json::json!({ "id_token": "anything" }),
-        )
-        .await;
+        let status = post_authorize(state, serde_json::json!({ "id_token": "anything" })).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
     }
 
@@ -144,11 +151,8 @@ rules: []
         let oidc = Arc::new(OidcAuth::new(policy, 3600));
         let (state, _env) = base_state(Some(oidc));
 
-        let status = post_authorize(
-            state,
-            serde_json::json!({ "id_token": "not.a.valid.jwt" }),
-        )
-        .await;
+        let status =
+            post_authorize(state, serde_json::json!({ "id_token": "not.a.valid.jwt" })).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 }
