@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod authorize;
 pub mod credentials;
+pub mod root_audit;
 pub mod tokens;
 
 use crate::auth_mw::{require_root_token, RootAuth};

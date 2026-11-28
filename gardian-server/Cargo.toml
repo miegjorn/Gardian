@@ -27,6 +27,8 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+base64 = "0.22"
+jsonwebtoken = { workspace = true }
 async-trait = { workspace = true }
 tower = { version = "0.4", features = ["util"] }
 http-body-util = "0.1"

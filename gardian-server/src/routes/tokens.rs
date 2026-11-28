@@ -90,13 +90,17 @@ pub async fn delete_revoke_token(
     let entry = |outcome: &str, kind: Option<String>, cascaded: Option<usize>| AdminAuditEntry {
         timestamp: chrono::Utc::now(),
         action: "token:revoke".into(),
-        token_id: token_id.clone(),
+        token_id: Some(token_id.clone()),
         token_kind: kind,
         outcome: outcome.into(),
         actor: "root-bearer".into(),
         request_id: request_id.clone(),
         source_ip: source_ip.clone(),
         cascaded,
+        subject: None,
+        scopes: None,
+        expires_at: None,
+        auth_method: None,
     };
 
     if let Err(e) = state.audit.write_admin(entry("attempt", None, None)).await {
@@ -169,6 +173,7 @@ mod tests {
             value: "root-val".into(),
             expires_at: Utc::now() + Duration::seconds(300),
             scope: "*".into(),
+            subject: None,
         };
         let agent = AgentToken {
             id: TokenId::new(),

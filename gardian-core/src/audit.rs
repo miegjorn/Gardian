@@ -17,13 +17,14 @@ pub struct AuditEntry {
     pub token_id: TokenId,
 }
 
-/// Audit record for token administration (currently revocation), Gardian#20 / I-4.
-/// Never contains token values.
+/// Audit record for token administration: revocation (Gardian#20) and RootToken issuance
+/// (Gardian#28), I-4. Never contains token values.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdminAuditEntry {
     pub timestamp: DateTime<Utc>,
     pub action: String,
-    pub token_id: TokenId,
+    /// `None` when no token exists (a denied issuance).
+    pub token_id: Option<TokenId>,
     /// `"root"` / `"agent"` when known.
     pub token_kind: Option<String>,
     /// `attempt` (written *before* acting), then `revoked` / `not_found` / `stale_index` /
@@ -38,6 +39,19 @@ pub struct AdminAuditEntry {
     pub source_ip: Option<String>,
     /// Children removed by a RootToken revocation.
     pub cascaded: Option<usize>,
+    /// Issuance only: validated OIDC `sub` the token was issued to (`None` for API-key issuance
+    /// and for denials — claims of an unvalidated token are never recorded).
+    #[serde(default)]
+    pub subject: Option<String>,
+    /// Issuance only: the scope string recorded on the token.
+    #[serde(default)]
+    pub scopes: Option<String>,
+    /// Issuance only: RFC 3339 expiry of the issued token.
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    /// Issuance only: `"oidc"` or `"api_key"`.
+    #[serde(default)]
+    pub auth_method: Option<String>,
 }
 
 #[async_trait]

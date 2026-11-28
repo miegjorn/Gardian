@@ -14,6 +14,7 @@ fn root(ttl: i64) -> RootToken {
         value: format!("root-{}", uuid::Uuid::new_v4()),
         expires_at: Utc::now() + Duration::seconds(ttl),
         scope: "*".into(),
+        subject: None,
     }
 }
 

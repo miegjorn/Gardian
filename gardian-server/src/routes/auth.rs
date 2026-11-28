@@ -1,7 +1,13 @@
+use crate::routes::root_audit::Request as IssuanceAudit;
 use crate::state::AppState;
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{
+    extract::{ConnectInfo, State},
+    http::StatusCode,
+    Json,
+};
 use gardian_core::auth::CallerIdentity;
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 
 #[derive(Deserialize)]
 pub struct AuthRequest {
@@ -17,6 +23,7 @@ pub struct AuthResponse {
 
 pub async fn post_auth(
     State(state): State<AppState>,
+    connect: Option<ConnectInfo<SocketAddr>>,
     Json(req): Json<AuthRequest>,
 ) -> Result<Json<AuthResponse>, StatusCode> {
     let identity = req
@@ -24,16 +31,24 @@ pub async fn post_auth(
         .map(CallerIdentity::ApiKey)
         .ok_or(StatusCode::BAD_REQUEST)?;
 
-    let token = state
-        .gardian
-        .authenticate(identity)
-        .await
-        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let audit = IssuanceAudit::new("api_key", connect.map(|ConnectInfo(a)| a));
 
-    state.tokens.put_root(&token).await.map_err(|e| {
+    let token = match state.gardian.authenticate(identity).await {
+        Ok(t) => t,
+        Err(e) => {
+            audit.denied(&state, IssuanceAudit::reason(&e)).await;
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    };
+
+    // Audit first: no RootToken is stored or returned without a record.
+    audit.issued(&state, &token).await?;
+
+    if let Err(e) = state.tokens.put_root(&token).await {
         tracing::error!("token store error: {}", e);
-        StatusCode::SERVICE_UNAVAILABLE
-    })?;
+        audit.store_failed(&state, &token).await;
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
 
     Ok(Json(AuthResponse {
         token_id: token.id.0.clone(),

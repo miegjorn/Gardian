@@ -9,6 +9,10 @@ pub struct RootToken {
     pub value: String,
     pub expires_at: DateTime<Utc>,
     pub scope: String,
+    /// Authenticated identity this token was issued to (OIDC `sub`). `None` for API-key tokens.
+    /// Metadata only, never a secret.
+    #[serde(default)]
+    pub subject: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
