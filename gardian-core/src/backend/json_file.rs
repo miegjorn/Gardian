@@ -1,16 +1,18 @@
-use async_trait::async_trait;
-use std::collections::HashMap;
-use std::path::PathBuf;
 use crate::backend::SecretBackend;
 use crate::error::{GardianError, Result};
 use crate::types::{SecretPath, SecretValue};
+use async_trait::async_trait;
+use std::collections::HashMap;
+use std::path::PathBuf;
 
 pub struct JsonFileBackend {
     path: PathBuf,
 }
 
 impl JsonFileBackend {
-    pub fn new(path: PathBuf) -> Self { Self { path } }
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
 
     fn load(&self) -> Result<HashMap<String, String>> {
         let content = std::fs::read_to_string(&self.path)?;
@@ -30,7 +32,8 @@ impl SecretBackend for JsonFileBackend {
 
     async fn list(&self, prefix: &str) -> Result<Vec<SecretPath>> {
         let map = self.load()?;
-        Ok(map.keys()
+        Ok(map
+            .keys()
             .filter(|k| k.starts_with(prefix))
             .map(|k| SecretPath(k.clone()))
             .collect())
@@ -48,7 +51,10 @@ mod tests {
         let mut f = NamedTempFile::new().unwrap();
         write!(f, r#"{{"org/project/api_key": "secret123"}}"#).unwrap();
         let backend = JsonFileBackend::new(f.path().to_path_buf());
-        let val = backend.get(&SecretPath("org/project/api_key".into())).await.unwrap();
+        let val = backend
+            .get(&SecretPath("org/project/api_key".into()))
+            .await
+            .unwrap();
         assert_eq!(val.0, "secret123");
     }
 
@@ -64,7 +70,11 @@ mod tests {
     #[tokio::test]
     async fn list_filters_by_prefix() {
         let mut f = NamedTempFile::new().unwrap();
-        write!(f, r#"{{"org/a/key": "1", "org/b/key": "2", "other/key": "3"}}"#).unwrap();
+        write!(
+            f,
+            r#"{{"org/a/key": "1", "org/b/key": "2", "other/key": "3"}}"#
+        )
+        .unwrap();
         let backend = JsonFileBackend::new(f.path().to_path_buf());
         let paths = backend.list("org/").await.unwrap();
         assert_eq!(paths.len(), 2);

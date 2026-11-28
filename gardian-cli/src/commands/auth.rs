@@ -1,7 +1,10 @@
 use clap::Subcommand;
 
 #[derive(Subcommand)]
-pub enum AuthCommands { Login, Logout }
+pub enum AuthCommands {
+    Login,
+    Logout,
+}
 
 pub async fn run(cmd: AuthCommands) -> anyhow::Result<()> {
     match cmd {

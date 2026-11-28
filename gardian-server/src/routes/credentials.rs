@@ -1,3 +1,4 @@
+use crate::state::AppState;
 use axum::{extract::State, http::StatusCode, Json};
 use chrono::Utc;
 use gardian_core::audit::AuditEntry;
@@ -5,7 +6,6 @@ use gardian_core::convention::CredentialResult;
 use gardian_core::types::{AuditOutcome, CallerContext};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use crate::state::AppState;
 
 #[derive(Deserialize)]
 pub struct ResolveRequest {
@@ -26,19 +26,28 @@ pub async fn post_resolve(
 ) -> Result<Json<ResolveResponse>, StatusCode> {
     let token = {
         let store = state.agent_tokens.read().await;
-        store.get(&req.agent_token).cloned().ok_or(StatusCode::UNAUTHORIZED)?
+        store
+            .get(&req.agent_token)
+            .cloned()
+            .ok_or(StatusCode::UNAUTHORIZED)?
     };
 
     if token.is_expired() {
         return Err(StatusCode::UNAUTHORIZED);
     }
 
-    match state.gardian.resolve_credentials(&token, &req.capability).await {
+    match state
+        .gardian
+        .resolve_credentials(&token, &req.capability)
+        .await
+    {
         CredentialResult::Resolved(map) => {
             let entry = AuditEntry {
                 timestamp: Utc::now(),
                 caller: token.address.clone(),
-                caller_context: CallerContext::Daemon { name: "gardian-server".into() },
+                caller_context: CallerContext::Daemon {
+                    name: "gardian-server".into(),
+                },
                 capability: req.capability.clone(),
                 outcome: AuditOutcome::Resolved,
                 secret_paths: vec![],
@@ -57,7 +66,9 @@ pub async fn post_resolve(
             let entry = AuditEntry {
                 timestamp: Utc::now(),
                 caller: token.address.clone(),
-                caller_context: CallerContext::Daemon { name: "gardian-server".into() },
+                caller_context: CallerContext::Daemon {
+                    name: "gardian-server".into(),
+                },
                 capability: req.capability.clone(),
                 outcome: AuditOutcome::Degraded,
                 secret_paths: vec![],
@@ -114,8 +125,16 @@ mod tests {
     /// carrying the `jira_access` secrets.
     fn test_state() -> (AppState, NamedTempFile) {
         let mut env_file = NamedTempFile::new().unwrap();
-        writeln!(env_file, "ACME_ORG_FONDAMENT_APP_ARCHITECT_JIRA_EMAIL=user@acme.com").unwrap();
-        writeln!(env_file, "ACME_ORG_FONDAMENT_APP_ARCHITECT_JIRA_API_TOKEN=tok123").unwrap();
+        writeln!(
+            env_file,
+            "ACME_ORG_FONDAMENT_APP_ARCHITECT_JIRA_EMAIL=user@acme.com"
+        )
+        .unwrap();
+        writeln!(
+            env_file,
+            "ACME_ORG_FONDAMENT_APP_ARCHITECT_JIRA_API_TOKEN=tok123"
+        )
+        .unwrap();
 
         let auth = Arc::new(ApiKeyAuth::new(vec![("key".into(), "acme".into())]));
         let backend = Arc::new(EnvFileBackend::new(env_file.path().to_path_buf()));
@@ -129,7 +148,12 @@ capabilities:
         )
         .unwrap();
         let gardian = Arc::new(Gardian::new_embedded(
-            auth, backend, convention, "acme".into(), 3600, 300,
+            auth,
+            backend,
+            convention,
+            "acme".into(),
+            3600,
+            300,
         ));
 
         let agent_token = AgentToken {
@@ -152,7 +176,10 @@ capabilities:
         (state, env_file)
     }
 
-    async fn post_resolve_request(state: AppState, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+    async fn post_resolve_request(
+        state: AppState,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
         let request = Request::builder()
             .method("POST")
             .uri("/credentials/resolve")
@@ -162,7 +189,9 @@ capabilities:
         let auth = crate::auth_mw::RootAuth::from_token(None);
         let response = router(state, auth).oneshot(request).await.unwrap();
         let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let json = if bytes.is_empty() {
             serde_json::Value::Null
         } else {

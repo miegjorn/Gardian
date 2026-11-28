@@ -41,11 +41,21 @@ impl OpenBaoBackend {
     }
 
     fn data_url(&self, path: &str) -> String {
-        format!("{}/v1/{}/data/{}", self.addr, self.mount, path.trim_start_matches('/'))
+        format!(
+            "{}/v1/{}/data/{}",
+            self.addr,
+            self.mount,
+            path.trim_start_matches('/')
+        )
     }
 
     fn metadata_url(&self, prefix: &str) -> String {
-        format!("{}/v1/{}/metadata/{}", self.addr, self.mount, prefix.trim_start_matches('/'))
+        format!(
+            "{}/v1/{}/metadata/{}",
+            self.addr,
+            self.mount,
+            prefix.trim_start_matches('/')
+        )
     }
 }
 
@@ -63,7 +73,11 @@ fn extract_keys(body: &Value) -> Vec<String> {
     body.get("data")
         .and_then(|d| d.get("keys"))
         .and_then(|k| k.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -102,7 +116,10 @@ impl SecretBackend for OpenBaoBackend {
     async fn list(&self, prefix: &str) -> Result<Vec<SecretPath>> {
         let resp = self
             .client
-            .request(Method::from_bytes(b"LIST").unwrap(), self.metadata_url(prefix))
+            .request(
+                Method::from_bytes(b"LIST").unwrap(),
+                self.metadata_url(prefix),
+            )
             .header("X-Vault-Token", &self.token)
             .send()
             .await
@@ -139,14 +156,20 @@ mod tests {
     #[test]
     fn extract_field_reads_kv_v2_nested_data() {
         let body = json!({"data": {"data": {"value": "sk-ant-xxx", "other": "y"}, "metadata": {}}});
-        assert_eq!(extract_field(&body, "value"), Some("sk-ant-xxx".to_string()));
+        assert_eq!(
+            extract_field(&body, "value"),
+            Some("sk-ant-xxx".to_string())
+        );
         assert_eq!(extract_field(&body, "missing"), None);
     }
 
     #[test]
     fn extract_keys_reads_list_response() {
         let body = json!({"data": {"keys": ["anthropic", "postgres/"]}});
-        assert_eq!(extract_keys(&body), vec!["anthropic".to_string(), "postgres/".to_string()]);
+        assert_eq!(
+            extract_keys(&body),
+            vec!["anthropic".to_string(), "postgres/".to_string()]
+        );
         assert!(extract_keys(&json!({"data": {}})).is_empty());
     }
 
@@ -158,8 +181,17 @@ mod tests {
             "secret".into(),
             "value".into(),
         );
-        assert_eq!(b.data_url("occitan/anthropic"), "http://openbao:8200/v1/secret/data/occitan/anthropic");
-        assert_eq!(b.data_url("/occitan/anthropic"), "http://openbao:8200/v1/secret/data/occitan/anthropic");
-        assert_eq!(b.metadata_url("occitan/"), "http://openbao:8200/v1/secret/metadata/occitan/");
+        assert_eq!(
+            b.data_url("occitan/anthropic"),
+            "http://openbao:8200/v1/secret/data/occitan/anthropic"
+        );
+        assert_eq!(
+            b.data_url("/occitan/anthropic"),
+            "http://openbao:8200/v1/secret/data/occitan/anthropic"
+        );
+        assert_eq!(
+            b.metadata_url("occitan/"),
+            "http://openbao:8200/v1/secret/metadata/occitan/"
+        );
     }
 }

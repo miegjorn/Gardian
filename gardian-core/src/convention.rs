@@ -1,12 +1,12 @@
-use serde::Deserialize;
-use std::collections::HashMap;
 use crate::error::{GardianError, Result};
 use crate::types::{CapabilityId, CredentialMap, ToolId};
+use serde::Deserialize;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CapabilityDef {
     pub secrets: Vec<String>,
-    pub scope: String,                      // "org" | "project"
+    pub scope: String, // "org" | "project"
     #[serde(default)]
     pub requires_approval: bool,
 }
@@ -23,9 +23,11 @@ pub struct CapabilityConvention {
 
 impl CapabilityConvention {
     pub fn from_yaml(yaml: &str) -> Result<Self> {
-        let file: ConventionFile = serde_yaml::from_str(yaml)
-            .map_err(|e| GardianError::Convention(e.to_string()))?;
-        Ok(Self { capabilities: file.capabilities })
+        let file: ConventionFile =
+            serde_yaml::from_str(yaml).map_err(|e| GardianError::Convention(e.to_string()))?;
+        Ok(Self {
+            capabilities: file.capabilities,
+        })
     }
 
     pub fn from_file(path: &std::path::Path) -> Result<Self> {
@@ -78,7 +80,9 @@ impl DisabledCapability {
 }
 
 pub fn build_motd(disabled: &[DisabledCapability]) -> String {
-    if disabled.is_empty() { return String::new(); }
+    if disabled.is_empty() {
+        return String::new();
+    }
     let lines: Vec<String> = disabled.iter().map(|d| d.motd_line()).collect();
     format!(
         "Warning: Credential notice from Gardian:\nThe following capabilities are unavailable in this session:\n{}\n\nYou retain full knowledge but cannot take actions requiring these credentials.\nState this clearly if asked to perform affected operations.",

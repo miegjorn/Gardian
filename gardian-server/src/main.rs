@@ -1,12 +1,12 @@
-use std::sync::Arc;
 use gardian_core::{
+    audit::StdoutAuditWriter,
     auth::{ApiKeyAuth, OidcAuth, OidcPolicy},
     backend::{EnvFileBackend, OpenBaoBackend, SecretBackend},
     chain::Gardian,
     convention::CapabilityConvention,
-    audit::StdoutAuditWriter,
 };
 use gardian_server::{auth_mw::RootAuth, resolve_port, routes, state::AppState};
+use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

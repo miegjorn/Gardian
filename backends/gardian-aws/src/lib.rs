@@ -13,8 +13,12 @@ impl AwsBackend {
     pub async fn new(region: &str, prefix: String) -> Self {
         let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
             .region(aws_config::Region::new(region.to_string()))
-            .load().await;
-        Self { client: Client::new(&config), prefix }
+            .load()
+            .await;
+        Self {
+            client: Client::new(&config),
+            prefix,
+        }
     }
 
     fn full_path(&self, path: &SecretPath) -> String {
@@ -26,9 +30,12 @@ impl AwsBackend {
 impl SecretBackend for AwsBackend {
     async fn get(&self, path: &SecretPath) -> Result<SecretValue> {
         let secret_id = self.full_path(path);
-        let resp = self.client.get_secret_value()
+        let resp = self
+            .client
+            .get_secret_value()
             .secret_id(&secret_id)
-            .send().await
+            .send()
+            .await
             .map_err(|e| GardianError::BackendUnavailable(e.to_string()))?;
 
         resp.secret_string()
@@ -38,20 +45,29 @@ impl SecretBackend for AwsBackend {
 
     async fn list(&self, prefix: &str) -> Result<Vec<SecretPath>> {
         let full_prefix = format!("{}/{}", self.prefix, prefix);
-        let resp = self.client.list_secrets()
+        let resp = self
+            .client
+            .list_secrets()
             .filters(
                 aws_sdk_secretsmanager::types::Filter::builder()
                     .key("name".into())
                     .values(full_prefix.clone())
-                    .build()
+                    .build(),
             )
-            .send().await
+            .send()
+            .await
             .map_err(|e| GardianError::BackendUnavailable(e.to_string()))?;
 
-        Ok(resp.secret_list()
+        Ok(resp
+            .secret_list()
             .iter()
             .filter_map(|s| s.name())
-            .map(|n| SecretPath(n.trim_start_matches(&format!("{}/", self.prefix)).to_string()))
+            .map(|n| {
+                SecretPath(
+                    n.trim_start_matches(&format!("{}/", self.prefix))
+                        .to_string(),
+                )
+            })
             .collect())
     }
 }

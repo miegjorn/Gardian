@@ -109,7 +109,11 @@ struct JwksCache {
 
 impl JwksCache {
     fn new(ttl_seconds: i64) -> Self {
-        Self { jwks: None, fetched_at: None, ttl_seconds }
+        Self {
+            jwks: None,
+            fetched_at: None,
+            ttl_seconds,
+        }
     }
 
     fn is_fresh(&self) -> bool {
@@ -166,15 +170,10 @@ impl OidcAuth {
         }
 
         // Slow path: fetch from Authentik.
-        let resp = self
-            .http
-            .get(&self.jwks_url)
-            .send()
-            .await
-            .map_err(|e| {
-                warn!(url = %self.jwks_url, error = %e, "JWKS fetch failed");
-                GardianError::BackendUnavailable(format!("JWKS fetch failed: {}", e))
-            })?;
+        let resp = self.http.get(&self.jwks_url).send().await.map_err(|e| {
+            warn!(url = %self.jwks_url, error = %e, "JWKS fetch failed");
+            GardianError::BackendUnavailable(format!("JWKS fetch failed: {}", e))
+        })?;
 
         let jwks: JwkSet = resp.json().await.map_err(|e| {
             warn!(url = %self.jwks_url, error = %e, "JWKS response parse failed");
@@ -198,7 +197,10 @@ impl OidcAuth {
                 "sub" => claims.sub == rule.claim_match.value,
                 "groups" => claims.groups.iter().any(|g| g == &rule.claim_match.value),
                 other => {
-                    warn!(claim = other, "unknown claim type in oidc-policy — rule skipped");
+                    warn!(
+                        claim = other,
+                        "unknown claim type in oidc-policy — rule skipped"
+                    );
                     false
                 }
             };
@@ -218,11 +220,7 @@ impl OidcAuth {
     /// - Non-RSA key types (EC, OctetKeyPair, OctetSequence) — algorithm
     ///   confusion guard
     /// - Keys with `use: enc` — encryption keys must not verify signatures
-    fn select_key<'a>(
-        &self,
-        jwks: &'a JwkSet,
-        kid: &str,
-    ) -> Result<&'a jsonwebtoken::jwk::Jwk> {
+    fn select_key<'a>(&self, jwks: &'a JwkSet, kid: &str) -> Result<&'a jsonwebtoken::jwk::Jwk> {
         let jwk = jwks.find(kid).ok_or_else(|| {
             GardianError::AuthFailed(format!("no JWKS key found for kid '{}'", kid))
         })?;
@@ -271,9 +269,8 @@ impl AuthBackend for OidcAuth {
         // 1. Decode header without signature verification to extract alg + kid.
         //    This is the first rejection point for alg:none — we check alg
         //    before touching the JWKS at all.
-        let header = decode_header(raw_jwt).map_err(|e| {
-            GardianError::AuthFailed(format!("JWT header decode failed: {}", e))
-        })?;
+        let header = decode_header(raw_jwt)
+            .map_err(|e| GardianError::AuthFailed(format!("JWT header decode failed: {}", e)))?;
 
         if header.alg != Algorithm::RS256 {
             return Err(GardianError::AuthFailed(format!(
@@ -325,9 +322,8 @@ impl AuthBackend for OidcAuth {
 
         // 6. Issue RootToken with TTL = min(oidc_exp, server_max_ttl).
         //    This ensures the RootToken cannot outlive the OIDC session.
-        let oidc_exp = DateTime::from_timestamp(claims.exp, 0).ok_or_else(|| {
-            GardianError::AuthFailed("invalid exp claim in JWT".into())
-        })?;
+        let oidc_exp = DateTime::from_timestamp(claims.exp, 0)
+            .ok_or_else(|| GardianError::AuthFailed("invalid exp claim in JWT".into()))?;
         let server_max = Utc::now() + Duration::seconds(self.max_ttl_seconds);
         let expires_at = oidc_exp.min(server_max);
 
@@ -409,7 +405,10 @@ mod tests {
         let auth = make_auth();
         let claims = test_claims("user1", vec!["occitan-admins"]);
         let scopes = auth.derive_scopes(&claims);
-        assert!(scopes.contains(&"*".to_string()), "admin group must grant '*'");
+        assert!(
+            scopes.contains(&"*".to_string()),
+            "admin group must grant '*'"
+        );
     }
 
     #[test]
@@ -419,7 +418,10 @@ mod tests {
         let scopes = auth.derive_scopes(&claims);
         assert!(scopes.contains(&"workspace:provision".to_string()));
         assert!(scopes.contains(&"audit:read".to_string()));
-        assert!(!scopes.contains(&"*".to_string()), "operator must not get wildcard");
+        assert!(
+            !scopes.contains(&"*".to_string()),
+            "operator must not get wildcard"
+        );
     }
 
     #[test]
@@ -495,6 +497,9 @@ rules:
     #[test]
     fn fresh_cache_with_no_data_is_not_fresh() {
         let cache = JwksCache::new(300);
-        assert!(!cache.is_fresh(), "empty cache must not be considered fresh");
+        assert!(
+            !cache.is_fresh(),
+            "empty cache must not be considered fresh"
+        );
     }
 }

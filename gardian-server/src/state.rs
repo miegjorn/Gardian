@@ -1,9 +1,9 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-use gardian_core::auth::OidcAuth;
 use gardian_core::audit::AuditWriter;
+use gardian_core::auth::OidcAuth;
 use gardian_core::chain::Gardian;
 use gardian_core::types::{AgentToken, RootToken};
+use std::collections::HashMap;
+use std::sync::Arc;
 use tokio::sync::RwLock;
 
 #[derive(Clone)]

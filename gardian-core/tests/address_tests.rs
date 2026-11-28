@@ -4,7 +4,10 @@ use gardian_core::address::CompositionAddress;
 fn parses_role_address() {
     let addr: CompositionAddress = "fondament/app-architect".parse().unwrap();
     match addr {
-        CompositionAddress::Role { role, stance_override } => {
+        CompositionAddress::Role {
+            role,
+            stance_override,
+        } => {
             assert_eq!(role, "fondament/app-architect");
             assert!(stance_override.is_none());
         }
@@ -16,7 +19,11 @@ fn parses_role_address() {
 fn parses_composed_address() {
     let addr: CompositionAddress = "acme-auth/auth+adversarial".parse().unwrap();
     match addr {
-        CompositionAddress::Composed { project, facet, stance } => {
+        CompositionAddress::Composed {
+            project,
+            facet,
+            stance,
+        } => {
             assert_eq!(project, "acme-auth");
             assert_eq!(facet, Some("auth".to_string()));
             assert_eq!(stance, "adversarial");

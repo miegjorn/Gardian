@@ -13,15 +13,18 @@ pub async fn run(cmd: ConventionCommands) -> anyhow::Result<()> {
     match cmd {
         ConventionCommands::List => {
             for (id, def) in convention.all() {
-                println!("{:30} scope={:8} secrets={}", id, def.scope, def.secrets.join(", "));
+                println!(
+                    "{:30} scope={:8} secrets={}",
+                    id,
+                    def.scope,
+                    def.secrets.join(", ")
+                );
             }
         }
-        ConventionCommands::Check { capability } => {
-            match convention.get(&capability) {
-                Some(def) => println!("ok {} -> {:?}", capability, def.secrets),
-                None => println!("x capability '{}' not found in conventions", capability),
-            }
-        }
+        ConventionCommands::Check { capability } => match convention.get(&capability) {
+            Some(def) => println!("ok {} -> {:?}", capability, def.secrets),
+            None => println!("x capability '{}' not found in conventions", capability),
+        },
     }
     Ok(())
 }

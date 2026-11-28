@@ -1,6 +1,6 @@
+pub mod auth_mw;
 pub mod routes;
 pub mod state;
-pub mod auth_mw;
 
 /// Resolve the listen port from an optional `GARDIAN_PORT` value.
 pub fn resolve_port(var: Option<String>) -> u16 {
