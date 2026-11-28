@@ -9,8 +9,13 @@
 # hold token metadata (never values), but write access would allow forging records.
 # Gardian's secret-read access (`secret/data/<org>/...`) is a separate, read-only grant.
 
+# `update` is required even though records are created, not edited: the single-use ID-token
+# check is a create-only (check-and-set) write, and when two requests race on one key the loser's
+# write targets an existing key. Without `update` OpenBao answers 403 instead of the CAS conflict
+# (400), turning a replay race into a store error (503) instead of a 401.
+# `delete` is deliberately NOT granted here: the store only hard-deletes via the metadata path.
 path "secret/data/_gardian/tokens/*" {
-  capabilities = ["create", "read", "update", "delete"]
+  capabilities = ["create", "read", "update"]
 }
 
 # list, hard-delete (all versions) and the startup health check
