@@ -402,6 +402,7 @@ All runtime configuration is via environment variables. The binary reads them at
 | `GARDIAN_ORG` | `occitan` | Org name used as the root prefix for all secret paths (e.g. `occitan/myproject/...`) |
 | `GARDIAN_ROOT_TOKEN` | _(unset)_ | Root bearer token required by `POST /tokens`. If unset, that endpoint fails closed (`401` always). |
 | `GARDIAN_CAPABILITIES_PATH` | `conventions/capabilities.yaml` | Path to the capability conventions YAML. If the file is absent, an empty convention is used and a warning is logged (all capability checks return `degraded`). |
+| `GARDIAN_OIDC_POLICY_PATH` | `conventions/oidc-policy.yaml` | Path to the OIDC identity → scope policy (issuer, audience, `jwks_ttl_seconds`, claim→scope `rules`). If the file exists and parses, `POST /authorize` is enabled. If it is absent, `POST /authorize` returns `501`; if it exists but fails to parse, a warning is logged and `POST /authorize` is disabled (`501`). Relative paths resolve against the server's working directory. See [`conventions/oidc-policy.yaml`](conventions/oidc-policy.yaml) for the format. |
 | `BAO_ADDR` | _(unset)_ | OpenBao / Vault address (e.g. `http://openbao:8200`). Unset → fall back to `EnvFileBackend` reading `.env`. |
 | `BAO_TOKEN` | _(empty)_ | Token sent as `X-Vault-Token` to OpenBao |
 | `BAO_MOUNT` | `secret` | KV v2 mount name |
@@ -519,6 +520,48 @@ malformed, or mismatched root bearer token; or `GARDIAN_ROOT_TOKEN` unset),
 
 The `address` field is parsed by `CompositionAddress::from_str`. See
 [CompositionAddress](#compositionaddress) for the syntax.
+
+---
+
+### `POST /authorize`
+
+Exchange an Authentik-issued OIDC ID token for a scoped RootToken (human identity path).
+Enabled only when an OIDC policy is loaded (see `GARDIAN_OIDC_POLICY_PATH` in
+[Configuration](#configuration)); otherwise returns `501 Not Implemented`.
+
+**Authentication** — none at the HTTP layer; the OIDC ID token in the body *is* the credential.
+Gardian validates it against the policy: RS256 only, signature checked against the issuer's JWKS
+(cached for `jwks_ttl_seconds`), `iss` and `aud` must match the policy, and the token must be
+unexpired. Scopes are derived from the `sub` / `groups` claims via the policy `rules` (exact match, additive).
+
+**Request**
+```json
+{ "id_token": "<raw Authentik OIDC ID token (JWT)>" }
+```
+
+**Response 200**
+```json
+{
+  "token_id": "…",
+  "value": "<RootToken>",
+  "expires_at": "2026-01-01T12:00:00+00:00",
+  "scopes": ["*"]
+}
+```
+
+`expires_at` is the earlier of the ID token's `exp` and the server max TTL (3600 s). The token is held
+in the server's in-memory store (lost on restart, not revocable before expiry). `scopes` is the
+comma-split scope list recorded on the token (may be empty if no rule matched).
+
+**Using the result** — the `value` is accepted as `root_token` in the `POST /tokens` body. Note that
+`POST /tokens` is *also* gated by `Authorization: Bearer $GARDIAN_ROOT_TOKEN`, so an OIDC-issued
+RootToken alone does not unlock it.
+
+**Errors** — `401 Unauthorized` (malformed, expired, wrong-issuer/audience, or badly signed token;
+JWKS unreachable with a cold cache), `501 Not Implemented` (OIDC not configured).
+
+> **Security note:** this endpoint returns the RootToken value on the wire. See Gardian#18 (I-1) and
+> Gardian#19 (TLS): it must only be reached over TLS.
 
 ---
 
