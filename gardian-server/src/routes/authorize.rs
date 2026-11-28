@@ -7,10 +7,16 @@
 //! The issued RootToken is stored in the in-memory store and is usable at
 //! POST /tokens (along with GARDIAN_ROOT_TOKEN in the Authorization header).
 
+use crate::routes::root_audit::Request as IssuanceAudit;
 use crate::state::AppState;
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{
+    extract::{ConnectInfo, State},
+    http::StatusCode,
+    Json,
+};
 use gardian_core::auth::{AuthBackend, CallerIdentity};
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 
 #[derive(Deserialize)]
 pub struct AuthorizeRequest {
@@ -29,6 +35,7 @@ pub struct AuthorizeResponse {
 
 pub async fn post_authorize(
     State(state): State<AppState>,
+    connect: Option<ConnectInfo<SocketAddr>>,
     Json(req): Json<AuthorizeRequest>,
 ) -> Result<Json<AuthorizeResponse>, StatusCode> {
     let oidc = state.oidc.as_ref().ok_or(StatusCode::NOT_IMPLEMENTED)?;
@@ -37,10 +44,20 @@ pub async fn post_authorize(
         token: req.id_token,
     };
 
-    let token = oidc.authenticate(&identity).await.map_err(|e| {
-        tracing::warn!("OIDC authentication failed: {}", e);
-        StatusCode::UNAUTHORIZED
-    })?;
+    let audit = IssuanceAudit::new("oidc", connect.map(|ConnectInfo(a)| a));
+
+    let token = match oidc.authenticate(&identity).await {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!("OIDC authentication failed: {}", e);
+            audit.denied(&state, IssuanceAudit::reason(&e)).await;
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    };
+
+    // Audit first (links the validated `sub` to `token_id`): no RootToken is stored or returned
+    // without a record.
+    audit.issued(&state, &token).await?;
 
     tracing::info!(
         token_id = %token.id.0,
@@ -56,10 +73,11 @@ pub async fn post_authorize(
         .map(String::from)
         .collect();
 
-    state.tokens.put_root(&token).await.map_err(|e| {
+    if let Err(e) = state.tokens.put_root(&token).await {
         tracing::error!("token store error: {}", e);
-        StatusCode::SERVICE_UNAVAILABLE
-    })?;
+        audit.store_failed(&state, &token).await;
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
 
     Ok(Json(AuthorizeResponse {
         token_id: token.id.0.clone(),

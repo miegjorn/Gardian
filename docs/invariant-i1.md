@@ -46,15 +46,26 @@ always a human-operator bootstrap path; this document makes that exception expli
 >
 > No other route may return a RootToken value to a caller.
 
-### Audit today (honest state)
+### Audit today (Gardian#28)
 
-- `/authorize` success: the OIDC backend logs `sub`, `iss`, `scopes`, `expires_at`
-  (`gardian-core/src/auth/oidc.rs`, "OIDC authentication succeeded"); the route separately logs
-  `token_id`, `expires_at`, `scopes` (`routes/authorize.rs`). **No single record links `sub` to
-  `token_id`**, and neither is an `AdminAuditEntry` or goes to the audit writer — they are ordinary
-  tracing lines.
-- `/authorize` failure: a `warn!` without caller address.
-- `/auth`: nothing.
+Every RootToken issuance and denial through `/authorize` and `/auth` writes **one**
+`AdminAuditEntry` (`action: root:issue`) through the audit writer:
+
+- `outcome: issued` — `token_id`, `subject` (validated OIDC `sub`; none for API-key issuance),
+  `scopes`, `expires_at`, `auth_method` (`oidc` / `api_key`), `request_id`, `source_ip` (peer
+  address, not `X-Forwarded-For`). The record is written **before** the token is stored or
+  returned; if the audit write fails the request returns `500` and no token exists.
+- `outcome: denied` — `auth_method`, `request_id`, `source_ip`, coarse reason (`invalid_credentials`
+  or `idp_unavailable`). Claims of an unvalidated token and the presented credential are never
+  recorded.
+- `outcome: store_error` — follows `issued` when the token store failed; the token was never
+  returned.
+- Not audited: `501` (OIDC not configured) and `400` (missing `api_key`), which are not
+  authentication attempts.
+
+No entry contains a token value, API key or ID token. The `actor` is `unauthenticated` for these
+routes (the presented credential is what is being verified); `DELETE /tokens/:id` entries use
+`root-bearer`.
 
 ## Compensating controls (what is in place today)
 
@@ -84,10 +95,9 @@ today. Obligations on any future caller:
 1. **RootToken is still returnable over the wire.** This amendment documents the exception; it does
    not remove it. Options 2/3 in #18 (opaque handle / cookie, or mTLS / IP allowlist) remain open
    hardening.
-2. **Audit is not linkable.** See "Audit today": `sub` and `token_id` are logged separately as
-   tracing lines. Follow-up: emit one `AdminAuditEntry` per issuance carrying `sub`, `token_id`,
-   `scopes` (needs the subject surfaced from `OidcAuth`), through the audit writer; and add an audit
-   line to `/auth`.
+2. **Audit identity is limited.** Issuance is linked to the validated `sub` (#28), but `/auth`
+   records no per-caller identity (shared API key), and revocation records only the shared root
+   bearer as actor.
 3. **No revocation / persistence** of RootTokens until #26 (#20) merges *and* `GARDIAN_TOKEN_STORE=openbao` is enabled in the deployment.
 4. **ID-token replay and `exp` edge cases.** The same ID token can be exchanged repeatedly until
    its `exp` (no `jti`/nonce tracking), each time minting a new RootToken. A near-expiry ID token

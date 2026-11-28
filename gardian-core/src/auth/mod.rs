@@ -29,6 +29,7 @@ pub fn make_root_token(scope: &str, ttl_seconds: i64) -> RootToken {
         value: uuid::Uuid::new_v4().to_string(),
         expires_at: Utc::now() + Duration::seconds(ttl_seconds),
         scope: scope.to_string(),
+        subject: None,
     }
 }
 
@@ -40,5 +41,6 @@ pub fn make_root_token_with_expiry(scope: &str, expires_at: DateTime<Utc>) -> Ro
         value: uuid::Uuid::new_v4().to_string(),
         expires_at,
         scope: scope.to_string(),
+        subject: None,
     }
 }

@@ -335,7 +335,9 @@ impl AuthBackend for OidcAuth {
             "OIDC authentication succeeded"
         );
 
-        Ok(make_root_token_with_expiry(&scope_str, expires_at))
+        let mut token = make_root_token_with_expiry(&scope_str, expires_at);
+        token.subject = Some(claims.sub.clone());
+        Ok(token)
     }
 
     async fn refresh(&self, _root_token: &RootToken) -> Result<RootToken> {
