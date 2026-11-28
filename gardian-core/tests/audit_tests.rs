@@ -1,4 +1,4 @@
-use gardian_core::audit::{AuditEntry, AuditWriter, FileAuditWriter, StdoutAuditWriter};
+use gardian_core::audit::{AuditEntry, AuditWriter, FileAuditWriter};
 use gardian_core::types::{AuditOutcome, CallerContext, TokenId};
 use chrono::Utc;
 use tempfile::NamedTempFile;

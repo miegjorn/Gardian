@@ -34,7 +34,7 @@ impl Gardian {
 
     pub async fn issue_agent_token(
         &self,
-        root: &RootToken,
+        _root: &RootToken,
         address: &CompositionAddress,
     ) -> Result<AgentToken> {
         Ok(AgentToken {

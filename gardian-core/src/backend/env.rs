@@ -14,8 +14,7 @@ impl EnvFileBackend {
 
     fn path_to_env_key(path: &SecretPath) -> String {
         path.0.to_uppercase()
-            .replace('/', "_")
-            .replace('-', "_")
+            .replace(['/', '-'], "_")
     }
 
     fn load_env_file(&self) -> Result<HashMap<String, String>> {
@@ -43,7 +42,7 @@ impl SecretBackend for EnvFileBackend {
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<SecretPath>> {
-        let env_prefix = prefix.to_uppercase().replace('/', "_").replace('-', "_");
+        let env_prefix = prefix.to_uppercase().replace(['/', '-'], "_");
         let map = self.load_env_file()?;
         Ok(map.keys()
             .filter(|k| k.starts_with(&env_prefix))

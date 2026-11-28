@@ -44,7 +44,7 @@ impl SecretBackend for VaultBackend {
 
         // Vault KV v2: data.data.<key>
         // The last segment of the path is the secret key name
-        let key = path.0.split('/').last().unwrap_or("");
+        let key = path.0.split('/').next_back().unwrap_or("");
         let value = body["data"]["data"][key]
             .as_str()
             .ok_or_else(|| GardianError::SecretNotFound(path.0.clone()))?;

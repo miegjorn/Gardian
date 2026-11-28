@@ -19,7 +19,7 @@ pub async fn run(args: ListArgs) -> anyhow::Result<()> {
         backend.list(&args.prefix).await?
     } else {
         // List from process environment (only keys matching prefix, lowercased with / separator)
-        let prefix_upper = args.prefix.to_uppercase().replace('/', "_").replace('-', "_");
+        let prefix_upper = args.prefix.to_uppercase().replace(['/', '-'], "_");
         std::env::vars()
             .filter(|(k, _)| k.starts_with(&prefix_upper))
             .map(|(k, _)| gardian_core::types::SecretPath(
