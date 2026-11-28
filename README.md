@@ -401,6 +401,8 @@ All runtime configuration is via environment variables. The binary reads them at
 | `GARDIAN_API_KEY` | _(unset)_ | API key accepted by `POST /auth`. If unset, the server starts but every auth request returns `401`. Log a warning is emitted at startup. |
 | `GARDIAN_ORG` | `occitan` | Org name used as the root prefix for all secret paths (e.g. `occitan/myproject/...`) |
 | `GARDIAN_ROOT_TOKEN` | _(unset)_ | Root bearer token required by `POST /tokens`. If unset, that endpoint fails closed (`401` always). |
+| `GARDIAN_TOKEN_STORE` | `memory` | Where RootTokens/AgentTokens live. `memory` (default): process-local, lost on restart. `openbao`: persisted in OpenBao KV v2 (needs `BAO_ADDR`/`BAO_TOKEN`/`BAO_MOUNT`); survives restarts and supports revocation. With `openbao`, the server refuses to start if the store is unusable, and returns `503` (fail closed) if it becomes unreachable. |
+| `GARDIAN_TOKEN_PREFIX` | `_gardian/tokens` | KV path prefix for the OpenBao token store. Only the SHA-256 of each token is stored, never the value. Ready-made `BAO_TOKEN` policy: [`docs/openbao-token-store-policy.hcl`](docs/openbao-token-store-policy.hcl). Agents must have no access to that path. |
 | `GARDIAN_CAPABILITIES_PATH` | `conventions/capabilities.yaml` | Path to the capability conventions YAML. If the file is absent, an empty convention is used and a warning is logged (all capability checks return `degraded`). |
 | `GARDIAN_OIDC_POLICY_PATH` | `conventions/oidc-policy.yaml` | Path to the OIDC identity → scope policy (issuer, audience, `jwks_ttl_seconds`, claim→scope `rules`). If the file exists and parses, `POST /authorize` is enabled. If it is absent, `POST /authorize` returns `501`; if it exists but fails to parse, a warning is logged and `POST /authorize` is disabled (`501`). Relative paths resolve against the server's working directory. See [`conventions/oidc-policy.yaml`](conventions/oidc-policy.yaml) for the format. |
 | `BAO_ADDR` | _(unset)_ | OpenBao / Vault address (e.g. `http://openbao:8200`). Unset → fall back to `EnvFileBackend` reading `.env`. |
@@ -550,7 +552,8 @@ unexpired. Scopes are derived from the `sub` / `groups` claims via the policy `r
 ```
 
 `expires_at` is the earlier of the ID token's `exp` and the server max TTL (3600 s). The token is held
-in the server's in-memory store (lost on restart, not revocable before expiry). `scopes` is the
+in the server's token store: in-memory by default (lost on restart), or OpenBao-backed with
+`GARDIAN_TOKEN_STORE=openbao`; revocable before expiry via `DELETE /tokens/:id` (see below). `scopes` is the
 comma-split scope list recorded on the token (may be empty if no rule matched).
 
 **Using the result** — the `value` is accepted as `root_token` in the `POST /tokens` body. Note that
@@ -562,6 +565,29 @@ JWKS unreachable with a cold cache), `501 Not Implemented` (OIDC not configured)
 
 > **Security note:** this endpoint returns the RootToken value on the wire. See Gardian#18 (I-1) and
 > Gardian#19 (TLS): it must only be reached over TLS.
+
+---
+
+### `DELETE /tokens/:id`
+
+Revoke a RootToken or AgentToken before its TTL (Gardian#20).
+
+**Authentication** — `Authorization: Bearer $GARDIAN_ROOT_TOKEN` (same gate as `POST /tokens`).
+`:id` is the `token_id` returned when the token was issued.
+
+**Responses** — `204` revoked; `400` `:id` is not a UUID (nothing else reaches the store); `404` unknown
+id (never issued, already revoked, expired and purged, or a stale index) so the call is idempotent;
+`401` bad/missing bearer; `500` the audit trail could not be written (nothing was revoked); `503`
+token store unreachable (fail closed: the token may still be live, retry).
+
+Revocation hard-deletes the record, so the token fails every later lookup (`401` on
+`/credentials/resolve` or `/tokens`), including after a restart when `GARDIAN_TOKEN_STORE=openbao`.
+An `attempt` admin audit entry is written *before* acting (no audit, no revocation), then a result
+entry (`revoked` / `not_found` / `stale_index` / `store_error`); both carry a request id and the peer
+address (not `X-Forwarded-For`) and never a token value. The actor is always the shared root bearer.
+
+**Cascade:** revoking a RootToken also revokes every AgentToken it minted, and a `POST /tokens` that
+fetched the root just before revocation cannot mint a surviving child (the write is refused `401`).
 
 ---
 
