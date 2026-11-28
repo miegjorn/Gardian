@@ -804,6 +804,13 @@ Caissa Helm chart currently does and does not provide.
 > **Invariant I-1 (amended):** no *agent* ever holds a RootToken; `POST /authorize` (E-1) and
 > `POST /auth` (E-2) are the only, bounded bootstrap exceptions. See [docs/invariant-i1.md](docs/invariant-i1.md).
 
+### Per-address capability policies
+
+`conventions/capabilities.yaml` may carry a `policies:` allow-list restricting an address to named
+capabilities (e.g. `occitan/farga-writer` → `farga_write` only). See
+[docs/farga-write-capability.md](docs/farga-write-capability.md) for the Farga write secret, the
+minter flow, OpenBao seed path and rotation.
+
 ## Auth Backends
 
 Three identity types are defined in `gardian-core::auth`:

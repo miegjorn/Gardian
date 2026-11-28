@@ -86,6 +86,18 @@ impl fmt::Display for CompositionAddress {
 }
 
 impl CompositionAddress {
+    /// The address without its stance (`role`, or `project[/facet]`). Per-address capability
+    /// policies match on this, so appending `+stance` can never escape a policy.
+    pub fn policy_key(&self) -> String {
+        match self {
+            CompositionAddress::Role { role, .. } => role.clone(),
+            CompositionAddress::Composed { project, facet, .. } => match facet {
+                Some(f) => format!("{}/{}", project, f),
+                None => project.clone(),
+            },
+        }
+    }
+
     pub fn scope_prefix(&self, org: &str) -> String {
         match self {
             CompositionAddress::Role { role, .. } => format!("{}/org/{}", org, role),

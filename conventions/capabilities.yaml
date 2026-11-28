@@ -23,3 +23,19 @@ capabilities:
   slack_webhook:
     secrets: [webhook_url]
     scope: project
+
+  # Write access to Farga (signals/docs), used by the nervi stream-provision Job and the SRE sensor.
+  # The org-scoped secret lives under the *caller's* address path, e.g. for address
+  # `occitan/farga-writer`:  secret/occitan/org/occitan/farga-writer/farga_api_token
+  # See docs/farga-write-capability.md.
+  farga_write:
+    secrets: [farga_api_token]
+    scope: org
+
+# Per-address allow-lists. An address listed here may resolve ONLY the capabilities named; every
+# other capability is denied with `scope exceeded` (status "degraded" on /credentials/resolve).
+# Addresses not listed keep the default behaviour. Requires a Gardian build that knows `policies`:
+# older builds silently ignore this block.
+policies:
+  - address: occitan/farga-writer
+    allow: [farga_write]
