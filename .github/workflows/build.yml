@@ -50,6 +50,20 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Gardian#36: fail the build if the image cannot start with its runtime files (e.g. the
+      # capabilities file missing from the image). Loads the image locally; the build below reuses
+      # the layer cache.
+      - uses: docker/build-push-action@v5
+        with:
+          load: true
+          push: false
+          tags: gardian:config-check
+          cache-from: type=gha,scope=${{ github.workflow }}
+      - name: Verify the image runtime config
+        run: |
+          out=$(docker run --rm gardian:config-check --check-config)
+          echo "$out"
+          echo "$out" | grep -q farga_write
       - id: meta
         uses: docker/metadata-action@v5
         with:

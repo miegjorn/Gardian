@@ -64,6 +64,11 @@ impl CapabilityConvention {
         self.capabilities.get(capability)
     }
 
+    /// Number of per-address policies loaded.
+    pub fn policy_count(&self) -> usize {
+        self.policies.len()
+    }
+
     /// `true` unless `policy_key` has a policy that does not list `capability`.
     pub fn is_allowed(&self, policy_key: &str, capability: &str) -> bool {
         match self.policies.get(policy_key) {
