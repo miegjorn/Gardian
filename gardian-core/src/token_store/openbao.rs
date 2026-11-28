@@ -17,7 +17,7 @@ use reqwest::{Client, Method, StatusCode};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::{TokenKind, TokenStore};
+use super::{RevokeOutcome, TokenKind, TokenStore};
 use crate::error::{GardianError, Result};
 use crate::types::{AgentToken, RootToken, TokenId};
 
@@ -171,10 +171,51 @@ impl OpenBaoTokenStore {
         self.get(&format!("by-value/{}", hash(value))).await
     }
 
-    async fn drop_record(&self, id: &str, h: &str) -> Result<()> {
+    /// Delete a token's records (value, id index, parent index). Order matters: the value record
+    /// is what actually invalidates the token, so it goes first.
+    async fn drop_record(&self, id: &str, h: &str, parent: Option<&str>) -> Result<()> {
         self.delete(&format!("by-value/{}", h)).await?;
-        self.delete(&format!("by-id/{}", id)).await
+        self.delete(&format!("by-id/{}", id)).await?;
+        if let Some(p) = parent.filter(|p| valid_id(p)) {
+            self.delete(&format!("by-parent/{}/{}", p, id)).await?;
+        }
+        Ok(())
     }
+
+    /// Remove every child recorded under `parent`. Returns how many were removed.
+    async fn cascade(&self, parent: &str) -> Result<usize> {
+        let mut n = 0;
+        for key in self.list(&format!("by-parent/{}", parent)).await? {
+            let child = key.trim_end_matches('/');
+            if !valid_id(child) {
+                continue;
+            }
+            let rel = format!("by-parent/{}/{}", parent, child);
+            if let Some(idx) = self.get(&rel).await? {
+                if let Some(h) = idx
+                    .get("hash")
+                    .and_then(|v| v.as_str())
+                    .filter(|h| valid_hash(h))
+                {
+                    self.delete(&format!("by-value/{}", h)).await?;
+                    n += 1;
+                }
+            }
+            self.delete(&format!("by-id/{}", child)).await?;
+            self.delete(&rel).await?;
+        }
+        Ok(n)
+    }
+}
+
+/// Token ids are UUIDs. Anything else must never be interpolated into a KV path (`/`, `..`, `?`,
+/// `#`, `%2F` ... would otherwise reach the OpenBao URL).
+fn valid_id(s: &str) -> bool {
+    uuid::Uuid::parse_str(s).is_ok()
+}
+
+fn valid_hash(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn expires_at(record: &Value) -> Option<DateTime<Utc>> {
@@ -202,7 +243,7 @@ impl TokenStore for OpenBaoTokenStore {
         }
         let mut token: RootToken = serde_json::from_value(rec).map_err(unavailable)?;
         if token.expires_at <= Utc::now() {
-            let _ = self.drop_record(&token.id.0, &hash(value)).await;
+            let _ = self.drop_record(&token.id.0, &hash(value), None).await;
             return Ok(None);
         }
         token.value = value.to_string();
@@ -213,9 +254,29 @@ impl TokenStore for OpenBaoTokenStore {
         let mut rec = serde_json::to_value(token).map_err(unavailable)?;
         rec["kind"] = json!(TokenKind::Agent);
         if let Some(parent) = issued_by {
+            if !valid_id(&parent.0) {
+                return Err(GardianError::AuthFailed("invalid issuing token id".into()));
+            }
             rec["issued_by"] = json!(parent.0);
         }
-        self.store(&token.id, &token.value, rec).await
+        self.store(&token.id, &token.value, rec).await?;
+        if let Some(parent) = issued_by {
+            let h = hash(&token.value);
+            // Index first, then re-check the parent: if the root is revoked before the check we
+            // undo the mint; if it is revoked after, its cascade sees this index entry.
+            self.put(
+                &format!("by-parent/{}/{}", parent.0, token.id.0),
+                &json!({ "hash": h }),
+            )
+            .await?;
+            if self.get(&format!("by-id/{}", parent.0)).await?.is_none() {
+                self.drop_record(&token.id.0, &h, Some(&parent.0)).await?;
+                return Err(GardianError::AuthFailed(
+                    "issuing root token revoked or expired".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     async fn get_agent(&self, value: &str) -> Result<Option<AgentToken>> {
@@ -225,48 +286,97 @@ impl TokenStore for OpenBaoTokenStore {
         if rec.get("kind") != Some(&json!(TokenKind::Agent)) {
             return Ok(None);
         }
+        let parent = rec
+            .get("issued_by")
+            .and_then(|v| v.as_str())
+            .map(String::from);
         let mut token: AgentToken = serde_json::from_value(rec).map_err(unavailable)?;
         if token.is_expired() {
-            let _ = self.drop_record(&token.id.0, &hash(value)).await;
+            let _ = self
+                .drop_record(&token.id.0, &hash(value), parent.as_deref())
+                .await;
             return Ok(None);
         }
         token.value = value.to_string();
         Ok(Some(token))
     }
 
-    async fn revoke(&self, id: &TokenId) -> Result<Option<TokenKind>> {
+    async fn revoke(&self, id: &TokenId) -> Result<RevokeOutcome> {
+        if !valid_id(&id.0) {
+            return Ok(RevokeOutcome::NotFound);
+        }
         let Some(idx) = self.get(&format!("by-id/{}", id.0)).await? else {
-            return Ok(None);
+            return Ok(RevokeOutcome::NotFound);
         };
-        let Some(h) = idx.get("hash").and_then(|v| v.as_str()) else {
-            return Ok(None);
+        let Some(h) = idx
+            .get("hash")
+            .and_then(|v| v.as_str())
+            .filter(|h| valid_hash(h))
+        else {
+            self.delete(&format!("by-id/{}", id.0)).await?;
+            return Ok(RevokeOutcome::StaleIndex);
         };
-        let kind = self
-            .get(&format!("by-value/{}", h))
-            .await?
+        let rec = self.get(&format!("by-value/{}", h)).await?;
+        let kind = rec
+            .as_ref()
             .and_then(|r| serde_json::from_value::<TokenKind>(r.get("kind")?.clone()).ok());
-        // Delete the value record first: that is what actually invalidates the token.
-        self.drop_record(&id.0, h).await?;
-        Ok(kind)
+        let parent = rec
+            .as_ref()
+            .and_then(|r| r.get("issued_by")?.as_str().map(String::from));
+        self.drop_record(&id.0, h, parent.as_deref()).await?;
+        let Some(kind) = kind else {
+            return Ok(RevokeOutcome::StaleIndex);
+        };
+        let cascaded = if kind == TokenKind::Root {
+            self.cascade(&id.0).await?
+        } else {
+            0
+        };
+        Ok(RevokeOutcome::Revoked { kind, cascaded })
     }
 
+    /// Continues past per-record errors so one bad record cannot stall the sweep; returns the
+    /// number removed, or the first error if nothing could be purged because of errors.
     async fn purge_expired(&self) -> Result<usize> {
         let now = Utc::now();
         let mut n = 0;
+        let mut first_err = None;
         for key in self.list("by-value").await? {
-            let h = key.trim_end_matches('/');
-            let Some(rec) = self.get(&format!("by-value/{}", h)).await? else {
+            let h = key.trim_end_matches('/').to_string();
+            if !valid_hash(&h) {
                 continue;
-            };
-            if expires_at(&rec).map(|e| e <= now).unwrap_or(false) {
-                if let Some(id) = rec.get("id").and_then(|v| v.as_str()) {
-                    self.drop_record(id, h).await?;
-                } else {
-                    self.delete(&format!("by-value/{}", h)).await?;
+            }
+            let step: Result<bool> = async {
+                let Some(rec) = self.get(&format!("by-value/{}", h)).await? else {
+                    return Ok(false);
+                };
+                if !expires_at(&rec).map(|e| e <= now).unwrap_or(false) {
+                    return Ok(false);
                 }
-                n += 1;
+                let parent = rec.get("issued_by").and_then(|v| v.as_str());
+                match rec
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|i| valid_id(i))
+                {
+                    Some(id) => self.drop_record(id, &h, parent).await?,
+                    None => self.delete(&format!("by-value/{}", h)).await?,
+                }
+                Ok(true)
+            }
+            .await;
+            match step {
+                Ok(true) => n += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!("token purge: skipping record: {}", e);
+                    first_err.get_or_insert(e);
+                }
             }
         }
-        Ok(n)
+        match first_err {
+            Some(e) if n == 0 => Err(e),
+            _ => Ok(n),
+        }
     }
 }

@@ -402,7 +402,7 @@ All runtime configuration is via environment variables. The binary reads them at
 | `GARDIAN_ORG` | `occitan` | Org name used as the root prefix for all secret paths (e.g. `occitan/myproject/...`) |
 | `GARDIAN_ROOT_TOKEN` | _(unset)_ | Root bearer token required by `POST /tokens`. If unset, that endpoint fails closed (`401` always). |
 | `GARDIAN_TOKEN_STORE` | `memory` | Where RootTokens/AgentTokens live. `memory` (default): process-local, lost on restart. `openbao`: persisted in OpenBao KV v2 (needs `BAO_ADDR`/`BAO_TOKEN`/`BAO_MOUNT`); survives restarts and supports revocation. With `openbao`, the server refuses to start if the store is unusable, and returns `503` (fail closed) if it becomes unreachable. |
-| `GARDIAN_TOKEN_PREFIX` | `_gardian/tokens` | KV path prefix for the OpenBao token store. Only the SHA-256 of each token is stored, never the value. The `BAO_TOKEN` policy needs create/read/delete (+ list on `metadata`) under `<mount>/(data\|metadata)/<prefix>/*`, and agents must have no access to it. |
+| `GARDIAN_TOKEN_PREFIX` | `_gardian/tokens` | KV path prefix for the OpenBao token store. Only the SHA-256 of each token is stored, never the value. Ready-made `BAO_TOKEN` policy: [`docs/openbao-token-store-policy.hcl`](docs/openbao-token-store-policy.hcl). Agents must have no access to that path. |
 | `GARDIAN_CAPABILITIES_PATH` | `conventions/capabilities.yaml` | Path to the capability conventions YAML. If the file is absent, an empty convention is used and a warning is logged (all capability checks return `degraded`). |
 | `BAO_ADDR` | _(unset)_ | OpenBao / Vault address (e.g. `http://openbao:8200`). Unset → fall back to `EnvFileBackend` reading `.env`. |
 | `BAO_TOKEN` | _(empty)_ | Token sent as `X-Vault-Token` to OpenBao |
@@ -531,16 +531,19 @@ Revoke a RootToken or AgentToken before its TTL (Gardian#20).
 **Authentication** — `Authorization: Bearer $GARDIAN_ROOT_TOKEN` (same gate as `POST /tokens`).
 `:id` is the `token_id` returned when the token was issued.
 
-**Responses** — `204` revoked; `404` unknown id (never issued, already revoked, or expired and
-purged) so the call is idempotent; `401` bad/missing bearer; `503` token store unreachable
-(fail closed: the token may still be live, retry).
+**Responses** — `204` revoked; `400` `:id` is not a UUID (nothing else reaches the store); `404` unknown
+id (never issued, already revoked, expired and purged, or a stale index) so the call is idempotent;
+`401` bad/missing bearer; `500` the audit trail could not be written (nothing was revoked); `503`
+token store unreachable (fail closed: the token may still be live, retry).
 
 Revocation hard-deletes the record, so the token fails every later lookup (`401` on
 `/credentials/resolve` or `/tokens`), including after a restart when `GARDIAN_TOKEN_STORE=openbao`.
-Each attempt writes a `token:revoke` admin audit line (id, kind, outcome; never the value).
+An `attempt` admin audit entry is written *before* acting (no audit, no revocation), then a result
+entry (`revoked` / `not_found` / `stale_index` / `store_error`); both carry a request id and the peer
+address (not `X-Forwarded-For`) and never a token value. The actor is always the shared root bearer.
 
-**Limitation:** revoking a RootToken does *not* cascade to AgentTokens it already minted
-(they are recorded with `issued_by` but not enforced). Revoke those by id, or let them expire.
+**Cascade:** revoking a RootToken also revokes every AgentToken it minted, and a `POST /tokens` that
+fetched the root just before revocation cannot mint a surviving child (the write is refused `401`).
 
 ---
 

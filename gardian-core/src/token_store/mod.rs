@@ -30,16 +30,31 @@ pub enum TokenKind {
     Agent,
 }
 
+/// Result of [`TokenStore::revoke`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevokeOutcome {
+    /// A live token was removed. Revoking a RootToken also removes every AgentToken it minted;
+    /// `cascaded` counts those.
+    Revoked { kind: TokenKind, cascaded: usize },
+    /// An id index existed but its token record was already gone (expired and purged, or a prior
+    /// partial delete). Nothing live was revoked; the stale index was cleaned up.
+    StaleIndex,
+    /// Unknown id (never issued, already revoked, or malformed).
+    NotFound,
+}
+
 #[async_trait]
 pub trait TokenStore: Send + Sync {
     async fn put_root(&self, token: &RootToken) -> Result<()>;
     async fn get_root(&self, value: &str) -> Result<Option<RootToken>>;
-    /// `issued_by` is the id of the RootToken that minted this token (recorded, not enforced).
+    /// `issued_by` is the id of the RootToken that minted this token. If that root is no longer
+    /// live (revoked, expired or purged) the write is refused with `AuthFailed`, so a request that
+    /// fetched a root just before it was revoked cannot mint a surviving child. Revoking the root
+    /// later removes the child.
     async fn put_agent(&self, token: &AgentToken, issued_by: Option<&TokenId>) -> Result<()>;
     async fn get_agent(&self, value: &str) -> Result<Option<AgentToken>>;
-    /// Remove a token by id. Returns the kind removed, or `None` if the id is unknown
-    /// (never issued, already revoked, or already purged after expiry).
-    async fn revoke(&self, id: &TokenId) -> Result<Option<TokenKind>>;
+    /// Remove a token by id (cascading to children for a RootToken).
+    async fn revoke(&self, id: &TokenId) -> Result<RevokeOutcome>;
     /// Delete expired records. Returns how many were removed.
     async fn purge_expired(&self) -> Result<usize>;
 }

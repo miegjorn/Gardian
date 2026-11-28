@@ -26,7 +26,18 @@ pub struct AdminAuditEntry {
     pub token_id: TokenId,
     /// `"root"` / `"agent"` when known.
     pub token_kind: Option<String>,
+    /// `attempt` (written *before* acting), then `revoked` / `not_found` / `stale_index` /
+    /// `store_error`.
     pub outcome: String,
+    /// Authenticated principal. Revocation is gated by the single shared root bearer, so this is
+    /// `"root-bearer"`; the request id and source address are what distinguish callers.
+    pub actor: String,
+    /// Correlates the `attempt` and result entries of one request.
+    pub request_id: String,
+    /// Peer socket address (not `X-Forwarded-For`, which is caller-controlled).
+    pub source_ip: Option<String>,
+    /// Children removed by a RootToken revocation.
+    pub cascaded: Option<usize>,
 }
 
 #[async_trait]

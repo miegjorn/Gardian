@@ -1,12 +1,14 @@
 use crate::state::AppState;
 use axum::{
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
     http::StatusCode,
     Json,
 };
 use gardian_core::audit::AdminAuditEntry;
+use gardian_core::token_store::RevokeOutcome;
 use gardian_core::types::TokenId;
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 
 #[derive(Deserialize)]
 pub struct IssueTokenRequest {
@@ -47,9 +49,12 @@ pub async fn post_issue_token(
         .tokens
         .put_agent(&token, Some(&root.id))
         .await
-        .map_err(|e| {
-            tracing::error!("token store error: {}", e);
-            StatusCode::SERVICE_UNAVAILABLE
+        .map_err(|e| match e {
+            gardian_core::error::GardianError::AuthFailed(_) => StatusCode::UNAUTHORIZED,
+            e => {
+                tracing::error!("token store error: {}", e);
+                StatusCode::SERVICE_UNAVAILABLE
+            }
         })?;
 
     Ok(Json(AgentTokenResponse {
@@ -61,37 +66,66 @@ pub async fn post_issue_token(
 
 /// `DELETE /tokens/:id` — revoke a RootToken or AgentToken before its TTL.
 ///
-/// Gated by the root bearer (`GARDIAN_ROOT_TOKEN`) in the router. Responds `204` when a token was
-/// removed, `404` when the id is unknown / already revoked / already expired and purged, and
-/// `503` if the store is unreachable (fail closed: the caller must retry, the token may still be
-/// live). Every attempt is audited without token values.
+/// Gated by the root bearer (`GARDIAN_ROOT_TOKEN`) in the router. `:id` must be a UUID (`400`
+/// otherwise; nothing else ever reaches the store). Revoking a RootToken also revokes every
+/// AgentToken it minted.
+///
+/// Responses: `204` revoked; `404` unknown id, or a stale index whose token was already gone;
+/// `500` if the audit trail cannot be written (nothing is revoked); `503` if the store is
+/// unreachable (fail closed: the token may still be live, retry).
+///
+/// Audit: an `attempt` entry is written *before* acting (no audit, no revocation), then a result
+/// entry. Both carry a request id and the peer address; neither contains token values.
 pub async fn delete_revoke_token(
     State(state): State<AppState>,
+    connect: Option<ConnectInfo<SocketAddr>>,
     Path(id): Path<String>,
 ) -> StatusCode {
+    if uuid::Uuid::parse_str(&id).is_err() {
+        return StatusCode::BAD_REQUEST;
+    }
     let token_id = TokenId(id);
-    let result = state.tokens.revoke(&token_id).await;
-    let (status, outcome, kind) = match &result {
-        Ok(Some(kind)) => (
-            StatusCode::NO_CONTENT,
-            "revoked",
-            Some(format!("{:?}", kind).to_lowercase()),
-        ),
-        Ok(None) => (StatusCode::NOT_FOUND, "not_found", None),
-        Err(e) => {
-            tracing::error!("token revoke failed: {}", e);
-            (StatusCode::SERVICE_UNAVAILABLE, "store_error", None)
-        }
-    };
-    let entry = AdminAuditEntry {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let source_ip = connect.map(|ConnectInfo(a)| a.ip().to_string());
+    let entry = |outcome: &str, kind: Option<String>, cascaded: Option<usize>| AdminAuditEntry {
         timestamp: chrono::Utc::now(),
         action: "token:revoke".into(),
-        token_id,
+        token_id: token_id.clone(),
         token_kind: kind,
         outcome: outcome.into(),
+        actor: "root-bearer".into(),
+        request_id: request_id.clone(),
+        source_ip: source_ip.clone(),
+        cascaded,
     };
-    if let Err(e) = state.audit.write_admin(entry).await {
-        tracing::warn!("audit write failed: {}", e);
+
+    if let Err(e) = state.audit.write_admin(entry("attempt", None, None)).await {
+        tracing::error!("audit write failed; refusing to revoke: {}", e);
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
+
+    let (status, e) = match state.tokens.revoke(&token_id).await {
+        Ok(RevokeOutcome::Revoked { kind, cascaded }) => (
+            StatusCode::NO_CONTENT,
+            entry(
+                "revoked",
+                Some(format!("{:?}", kind).to_lowercase()),
+                Some(cascaded),
+            ),
+        ),
+        Ok(RevokeOutcome::StaleIndex) => (StatusCode::NOT_FOUND, entry("stale_index", None, None)),
+        Ok(RevokeOutcome::NotFound) => (StatusCode::NOT_FOUND, entry("not_found", None, None)),
+        Err(err) => {
+            tracing::error!("token revoke failed: {}", err);
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                entry("store_error", None, None),
+            )
+        }
+    };
+    // The revoke already happened; a failure here is loud but cannot be rolled back.
+    if let Err(err) = state.audit.write_admin(e).await {
+        tracing::error!("audit result write failed after revoke: {}", err);
     }
     status
 }
@@ -247,6 +281,117 @@ mod tests {
         assert_eq!(
             app.oneshot(issue()).await.unwrap().status(),
             StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn non_uuid_ids_are_rejected_with_400() {
+        let (state, _r, _a, _e) = state().await;
+        let app = router(state, RootAuth::from_token(Some(ROOT)));
+        for bad in [
+            "not-a-uuid",
+            "..%2Fby-value",
+            "a%2Fb",
+            "x%3Fy%3D1",
+            "x%23f",
+            "%2E%2E",
+        ] {
+            let res = app.clone().oneshot(delete(bad, Some(ROOT))).await.unwrap();
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn revoking_root_cascades_to_agent_tokens() {
+        let (state, root, agent, _e) = state().await;
+        let app = router(state, RootAuth::from_token(Some(ROOT)));
+        let res = app
+            .clone()
+            .oneshot(delete(&root.id.0, Some(ROOT)))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        let res = app.oneshot(resolve(&agent.value)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// Captures audit entries; optionally fails every write.
+    struct CapturingAudit {
+        entries: std::sync::Mutex<Vec<String>>,
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl gardian_core::audit::AuditWriter for CapturingAudit {
+        async fn write(
+            &self,
+            _e: gardian_core::audit::AuditEntry,
+        ) -> gardian_core::error::Result<()> {
+            Ok(())
+        }
+        async fn write_admin(
+            &self,
+            e: gardian_core::audit::AdminAuditEntry,
+        ) -> gardian_core::error::Result<()> {
+            if self.fail {
+                return Err(gardian_core::error::GardianError::Io("disk full".into()));
+            }
+            self.entries
+                .lock()
+                .unwrap()
+                .push(serde_json::to_string(&e).unwrap());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn revoke_is_audited_before_and_after_without_token_values() {
+        let (mut state, root, agent, _e) = state().await;
+        let audit = Arc::new(CapturingAudit {
+            entries: Default::default(),
+            fail: false,
+        });
+        state.audit = audit.clone();
+        let app = router(state, RootAuth::from_token(Some(ROOT)));
+        let res = app.oneshot(delete(&agent.id.0, Some(ROOT))).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        let e = audit.entries.lock().unwrap().clone();
+        assert_eq!(e.len(), 2);
+        assert!(e[0].contains("\"outcome\":\"attempt\""));
+        assert!(e[1].contains("\"outcome\":\"revoked\""));
+        assert!(e[1].contains("\"actor\":\"root-bearer\""));
+        let rid = |s: &str| {
+            serde_json::from_str::<serde_json::Value>(s).unwrap()["request_id"].to_string()
+        };
+        assert_eq!(
+            rid(&e[0]),
+            rid(&e[1]),
+            "attempt and result share a request id"
+        );
+        for line in &e {
+            assert!(!line.contains(&agent.value) && !line.contains(&root.value));
+        }
+    }
+
+    #[tokio::test]
+    async fn if_audit_cannot_be_written_nothing_is_revoked() {
+        let (mut state, _r, agent, _e) = state().await;
+        state.audit = Arc::new(CapturingAudit {
+            entries: Default::default(),
+            fail: true,
+        });
+        let app = router(state, RootAuth::from_token(Some(ROOT)));
+        let res = app
+            .clone()
+            .oneshot(delete(&agent.id.0, Some(ROOT)))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let res = app.oneshot(resolve(&agent.value)).await.unwrap();
+        assert_ne!(
+            res.status(),
+            StatusCode::UNAUTHORIZED,
+            "token must still be live"
         );
     }
 }

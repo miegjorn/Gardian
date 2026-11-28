@@ -2,7 +2,10 @@
 //! when `GARDIAN_TEST_BAO_ADDR` (+ `GARDIAN_TEST_BAO_TOKEN`) point at a LOCAL dev-mode OpenBao.
 
 use chrono::{Duration, Utc};
-use gardian_core::token_store::{MemoryTokenStore, OpenBaoTokenStore, TokenKind, TokenStore};
+use gardian_core::error::GardianError;
+use gardian_core::token_store::{
+    MemoryTokenStore, OpenBaoTokenStore, RevokeOutcome, TokenKind, TokenStore,
+};
 use gardian_core::types::{AgentToken, RootToken, TokenId};
 
 fn root(ttl: i64) -> RootToken {
@@ -21,6 +24,62 @@ fn agent(ttl: i64) -> AgentToken {
         address: "fondament/app-architect".parse().unwrap(),
         issued_at: Utc::now(),
         expires_at: Utc::now() + Duration::seconds(ttl),
+    }
+}
+
+async fn cascade_and_race(store: &dyn TokenStore) {
+    let r = root(300);
+    store.put_root(&r).await.unwrap();
+    let c1 = agent(300);
+    let c2 = agent(300);
+    store.put_agent(&c1, Some(&r.id)).await.unwrap();
+    store.put_agent(&c2, Some(&r.id)).await.unwrap();
+    let other_root = root(300);
+    store.put_root(&other_root).await.unwrap();
+    let unrelated = agent(300);
+    store
+        .put_agent(&unrelated, Some(&other_root.id))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store.revoke(&r.id).await.unwrap(),
+        RevokeOutcome::Revoked {
+            kind: TokenKind::Root,
+            cascaded: 2
+        }
+    );
+    assert!(store.get_agent(&c1.value).await.unwrap().is_none());
+    assert!(store.get_agent(&c2.value).await.unwrap().is_none());
+    assert!(store.get_agent(&unrelated.value).await.unwrap().is_some());
+
+    // A request that fetched the root before revocation cannot mint afterwards.
+    let late = agent(300);
+    let err = store.put_agent(&late, Some(&r.id)).await.unwrap_err();
+    assert!(matches!(err, GardianError::AuthFailed(_)));
+    assert!(store.get_agent(&late.value).await.unwrap().is_none());
+
+    store.revoke(&other_root.id).await.unwrap();
+    assert!(store.get_agent(&unrelated.value).await.unwrap().is_none());
+}
+
+/// Ids that are not UUIDs must never reach a KV path.
+async fn hostile_ids(store: &dyn TokenStore) {
+    for bad in [
+        "../x",
+        "a/b",
+        "a%2Fb",
+        "x?y=1",
+        "x#frag",
+        "",
+        "..",
+        "by-id/../by-value",
+    ] {
+        assert_eq!(
+            store.revoke(&TokenId(bad.into())).await.unwrap(),
+            RevokeOutcome::NotFound,
+            "{bad:?}"
+        );
     }
 }
 
@@ -52,20 +111,38 @@ async fn contract(store: &dyn TokenStore) {
     assert!(store.get_root(&a.value).await.unwrap().is_none());
 
     // revoke agent
-    assert_eq!(store.revoke(&a.id).await.unwrap(), Some(TokenKind::Agent));
+    assert_eq!(
+        store.revoke(&a.id).await.unwrap(),
+        RevokeOutcome::Revoked {
+            kind: TokenKind::Agent,
+            cascaded: 0
+        }
+    );
     assert!(store.get_agent(&a.value).await.unwrap().is_none());
     assert_eq!(
         store.revoke(&a.id).await.unwrap(),
-        None,
+        RevokeOutcome::NotFound,
         "second revoke is a no-op"
     );
     // revoking the agent leaves the root alone
     assert!(store.get_root(&r.value).await.unwrap().is_some());
 
     // revoke root
-    assert_eq!(store.revoke(&r.id).await.unwrap(), Some(TokenKind::Root));
+    assert_eq!(
+        store.revoke(&r.id).await.unwrap(),
+        RevokeOutcome::Revoked {
+            kind: TokenKind::Root,
+            cascaded: 0
+        }
+    );
     assert!(store.get_root(&r.value).await.unwrap().is_none());
-    assert_eq!(store.revoke(&TokenId::new()).await.unwrap(), None);
+    assert_eq!(
+        store.revoke(&TokenId::new()).await.unwrap(),
+        RevokeOutcome::NotFound
+    );
+
+    cascade_and_race(store).await;
+    hostile_ids(store).await;
 
     // expiry: expired tokens are never returned, and purge removes them
     let old_root = root(-10);
@@ -159,4 +236,43 @@ async fn openbao_survives_restart_and_never_stores_value() {
     assert!(!rec.contains(&keep.value), "bearer value leaked into KV");
 
     second.revoke(&keep.id).await.unwrap();
+}
+
+/// `by-id` present but its `by-value` record gone → a distinct outcome, not "not found".
+#[tokio::test]
+async fn openbao_stale_index_is_reported() {
+    let prefix = format!("_gardian-test/{}", uuid::Uuid::new_v4());
+    let Some(store) = bao(&prefix) else {
+        eprintln!("skipped: GARDIAN_TEST_BAO_ADDR not set");
+        return;
+    };
+    let a = agent(300);
+    store.put_agent(&a, None).await.unwrap();
+    // simulate a prior partial delete: remove only the value record
+    let addr = std::env::var("GARDIAN_TEST_BAO_ADDR").unwrap();
+    let tok = std::env::var("GARDIAN_TEST_BAO_TOKEN").unwrap_or_default();
+    let c = reqwest::Client::new();
+    let list: serde_json::Value = c
+        .request(
+            reqwest::Method::from_bytes(b"LIST").unwrap(),
+            format!("{addr}/v1/secret/metadata/{prefix}/by-value"),
+        )
+        .header("X-Vault-Token", &tok)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key = list["data"]["keys"][0].as_str().unwrap().to_string();
+    c.delete(format!("{addr}/v1/secret/metadata/{prefix}/by-value/{key}"))
+        .header("X-Vault-Token", &tok)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        store.revoke(&a.id).await.unwrap(),
+        RevokeOutcome::StaleIndex
+    );
+    assert_eq!(store.revoke(&a.id).await.unwrap(), RevokeOutcome::NotFound);
 }

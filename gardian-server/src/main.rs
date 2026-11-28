@@ -151,6 +151,10 @@ async fn main() -> anyhow::Result<()> {
     let port = resolve_port(std::env::var("GARDIAN_PORT").ok());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
     tracing::info!(port = port, "gardian-server listening");
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
