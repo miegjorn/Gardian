@@ -13,7 +13,7 @@ use gardian_core::backend::EnvFileBackend;
 use gardian_core::chain::Gardian;
 use gardian_core::convention::CapabilityConvention;
 use gardian_core::error::{GardianError, Result};
-use gardian_core::token_store::MemoryTokenStore;
+use gardian_core::token_store::{MemoryTokenStore, OpenBaoTokenStore, TokenStore};
 use gardian_server::{auth_mw::RootAuth, routes, state::AppState};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
@@ -147,7 +147,7 @@ async fn malformed_oidc_token_is_denied_and_audited_without_echoing_it() {
         .contains("bad.jwt.value"));
 }
 
-// ── real OIDC success path: throwaway RSA key + local JWKS ────────────────────────────────────
+// ── real OIDC path: throwaway RSA key + local JWKS ──────────────────────────────────────────
 
 fn openssl(args: &[&str], stdin: Option<&[u8]>) -> Option<Vec<u8>> {
     use std::io::Write;
@@ -166,60 +166,111 @@ fn openssl(args: &[&str], stdin: Option<&[u8]>) -> Option<Vec<u8>> {
     o.status.success().then_some(o.stdout)
 }
 
+struct Oidc {
+    pem: Vec<u8>,
+    issuer: String,
+    state: AppState,
+    audit: Arc<Capture>,
+    _f: tempfile::NamedTempFile,
+}
+
+impl Oidc {
+    async fn setup(min_remaining: i64, store: Arc<dyn TokenStore>) -> Option<Self> {
+        let Some(pem) = openssl(&["genrsa", "2048"], None) else {
+            eprintln!("skipped: openssl not available");
+            return None;
+        };
+        // modulus (hex) -> base64url; exponent is 65537 (AQAB)
+        let modulus =
+            String::from_utf8(openssl(&["rsa", "-noout", "-modulus"], Some(&pem)).unwrap())
+                .unwrap();
+        let hex = modulus.trim().trim_start_matches("Modulus=");
+        let n_bytes: Vec<u8> = (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let jwks = serde_json::json!({"keys": [{
+            "kty": "RSA", "use": "sig", "alg": "RS256", "kid": "k1",
+            "n": b64.encode(n_bytes), "e": "AQAB"
+        }]});
+        let app = Router::new().route(
+            "/application/o/gardian/.well-known/jwks.json",
+            get(move || {
+                let j = jwks.clone();
+                async move { Json(j) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!(
+            "http://{}/application/o/gardian/",
+            listener.local_addr().unwrap()
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let policy = OidcPolicy::from_yaml(&format!(
+            "issuer: \"{issuer}\"\naudience: gardian\njwks_ttl_seconds: 300\nmin_remaining_seconds: {min_remaining}\nrules:\n  - match: {{claim: groups, value: occitan-admins}}\n    grant: [\"*\"]\n"
+        ))
+        .unwrap();
+        let audit = Arc::new(Capture::default());
+        let (mut st, f) = state(Some(Arc::new(OidcAuth::new(policy, 3600))), audit.clone());
+        st.tokens = store;
+        Some(Self {
+            pem,
+            issuer,
+            state: st,
+            audit,
+            _f: f,
+        })
+    }
+
+    /// Sign an ID token. `extra` distinguishes otherwise-identical tokens (no `jti` case).
+    fn mint(&self, sub: &str, expires_in: i64, jti: Option<&str>, extra: &str) -> String {
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+        header.kid = Some("k1".into());
+        let mut claims = serde_json::json!({
+            "sub": sub, "iss": self.issuer, "aud": "gardian",
+            "exp": chrono::Utc::now().timestamp() + expires_in,
+            "groups": ["occitan-admins"], "x": extra
+        });
+        if let Some(j) = jti {
+            claims["jti"] = j.into();
+        }
+        jsonwebtoken::encode(
+            &header,
+            &claims,
+            &jsonwebtoken::EncodingKey::from_rsa_pem(&self.pem).unwrap(),
+        )
+        .unwrap()
+    }
+
+    async fn exchange(&self, jwt: &str) -> (StatusCode, serde_json::Value) {
+        post(
+            self.state.clone(),
+            "/authorize",
+            serde_json::json!({"id_token": jwt}),
+        )
+        .await
+    }
+
+    fn entries(&self) -> Vec<AdminAuditEntry> {
+        self.audit.entries.lock().unwrap().clone()
+    }
+}
+
+fn mem() -> Arc<dyn TokenStore> {
+    Arc::new(MemoryTokenStore::new())
+}
+
 #[tokio::test]
 async fn oidc_issuance_links_validated_subject_to_token_id() {
-    let Some(pem) = openssl(&["genrsa", "2048"], None) else {
-        eprintln!("skipped: openssl not available");
+    let Some(o) = Oidc::setup(30, mem()).await else {
         return;
     };
-    // modulus (hex) -> base64url; exponent is 65537 (AQAB)
-    let modulus =
-        String::from_utf8(openssl(&["rsa", "-noout", "-modulus"], Some(&pem)).unwrap()).unwrap();
-    let hex = modulus.trim().trim_start_matches("Modulus=");
-    let n_bytes: Vec<u8> = (0..hex.len() / 2)
-        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
-        .collect();
-    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let jwks = serde_json::json!({"keys": [{
-        "kty": "RSA", "use": "sig", "alg": "RS256", "kid": "k1",
-        "n": b64.encode(n_bytes), "e": "AQAB"
-    }]});
-
-    let app = Router::new().route(
-        "/application/o/gardian/.well-known/jwks.json",
-        get(move || {
-            let j = jwks.clone();
-            async move { Json(j) }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let issuer = format!(
-        "http://{}/application/o/gardian/",
-        listener.local_addr().unwrap()
-    );
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
-    header.kid = Some("k1".into());
-    let exp = chrono::Utc::now().timestamp() + 1800;
-    let jwt = jsonwebtoken::encode(
-        &header,
-        &serde_json::json!({"sub": "subject-42", "iss": issuer, "aud": "gardian",
-                            "exp": exp, "groups": ["occitan-admins"]}),
-        &jsonwebtoken::EncodingKey::from_rsa_pem(&pem).unwrap(),
-    )
-    .unwrap();
-
-    let policy = OidcPolicy::from_yaml(&format!(
-        "issuer: \"{issuer}\"\naudience: gardian\njwks_ttl_seconds: 300\nrules:\n  - match: {{claim: groups, value: occitan-admins}}\n    grant: [\"*\"]\n"
-    ))
-    .unwrap();
-    let audit = Arc::new(Capture::default());
-    let (s, _f) = state(Some(Arc::new(OidcAuth::new(policy, 3600))), audit.clone());
-    let (st, body) = post(s, "/authorize", serde_json::json!({"id_token": jwt})).await;
+    let jwt = o.mint("subject-42", 1800, Some("j-1"), "");
+    let (st, body) = o.exchange(&jwt).await;
     assert_eq!(st, StatusCode::OK, "{body}");
 
-    let e = audit.entries.lock().unwrap().clone();
+    let e = o.entries();
     assert_eq!(e.len(), 1, "exactly one record per issuance");
     assert_eq!(e[0].outcome, "issued");
     assert_eq!(e[0].subject.as_deref(), Some("subject-42"), "validated sub");
@@ -237,4 +288,123 @@ async fn oidc_issuance_links_validated_subject_to_token_id() {
         "token value in audit"
     );
     assert!(!line.contains(&jwt), "id token in audit");
+}
+
+#[tokio::test]
+async fn id_token_is_single_use_by_jti() {
+    let Some(o) = Oidc::setup(30, mem()).await else {
+        return;
+    };
+    let jwt = o.mint("s", 1800, Some("jti-A"), "");
+    assert_eq!(
+        o.exchange(&jwt).await.0,
+        StatusCode::OK,
+        "first use succeeds"
+    );
+    let (st, body) = o.exchange(&jwt).await;
+    assert_eq!(
+        st,
+        StatusCode::UNAUTHORIZED,
+        "second use of the same token is rejected"
+    );
+    assert!(body.get("value").is_none());
+
+    // same jti in a re-signed token (different exp/claims) is still a replay
+    let again = o.mint("s", 1700, Some("jti-A"), "different");
+    assert_eq!(o.exchange(&again).await.0, StatusCode::UNAUTHORIZED);
+    // a fresh token (new jti) for the same subject is fine
+    let fresh = o.mint("s", 1800, Some("jti-B"), "");
+    assert_eq!(o.exchange(&fresh).await.0, StatusCode::OK);
+
+    let e = o.entries();
+    let issued = e.iter().filter(|x| x.outcome == "issued").count();
+    let replays: Vec<_> = e
+        .iter()
+        .filter(|x| x.reason.as_deref() == Some("replay"))
+        .collect();
+    assert_eq!(issued, 2);
+    assert_eq!(replays.len(), 2);
+    assert!(replays
+        .iter()
+        .all(|x| x.outcome == "denied" && x.token_id.is_none()));
+    let all = serde_json::to_string(&e).unwrap();
+    assert!(
+        !all.contains(&jwt) && !all.contains(&again),
+        "id token echoed into audit"
+    );
+}
+
+#[tokio::test]
+async fn id_token_without_jti_is_single_use_by_hash() {
+    let Some(o) = Oidc::setup(30, mem()).await else {
+        return;
+    };
+    let jwt = o.mint("s", 1800, None, "one");
+    assert_eq!(o.exchange(&jwt).await.0, StatusCode::OK);
+    assert_eq!(o.exchange(&jwt).await.0, StatusCode::UNAUTHORIZED);
+    // a different token for the same subject (no jti) is a different hash
+    assert_eq!(
+        o.exchange(&o.mint("s", 1800, None, "two")).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn near_expiry_id_token_is_rejected_and_audited() {
+    let Some(o) = Oidc::setup(30, mem()).await else {
+        return;
+    };
+    let (st, _) = o.exchange(&o.mint("s", 10, Some("short"), "")).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let e = o.entries();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].outcome, "denied");
+    assert_eq!(e[0].reason.as_deref(), Some("too-short-lived"));
+    assert!(e[0].subject.is_none() && e[0].token_id.is_none());
+    // the boundary is configurable: the same token passes when the minimum is lower
+    let o2 = Oidc::setup(5, mem()).await.unwrap();
+    assert_eq!(
+        o2.exchange(&o2.mint("s", 10, Some("short"), "")).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn rejected_tokens_do_not_consume_the_jti() {
+    let Some(o) = Oidc::setup(30, mem()).await else {
+        return;
+    };
+    // too short-lived is rejected before replay tracking: it must not burn the jti
+    assert_eq!(
+        o.exchange(&o.mint("s", 10, Some("same"), "")).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        o.exchange(&o.mint("s", 1800, Some("same"), "")).await.0,
+        StatusCode::OK
+    );
+}
+
+/// Same behaviour against the OpenBao store (needs a LOCAL dev-mode OpenBao).
+#[tokio::test]
+async fn id_token_single_use_with_openbao_store() {
+    let (Ok(addr), tok) = (
+        std::env::var("GARDIAN_TEST_BAO_ADDR"),
+        std::env::var("GARDIAN_TEST_BAO_TOKEN").unwrap_or_default(),
+    ) else {
+        eprintln!("skipped: GARDIAN_TEST_BAO_ADDR not set");
+        return;
+    };
+    let store: Arc<dyn TokenStore> = Arc::new(OpenBaoTokenStore::new(
+        addr,
+        tok,
+        "secret".into(),
+        format!("_gardian-test/{}", uuid::Uuid::new_v4()),
+    ));
+    let Some(o) = Oidc::setup(30, store).await else {
+        return;
+    };
+    let jwt = o.mint("s", 1800, Some("bao-1"), "");
+    assert_eq!(o.exchange(&jwt).await.0, StatusCode::OK);
+    assert_eq!(o.exchange(&jwt).await.0, StatusCode::UNAUTHORIZED);
 }

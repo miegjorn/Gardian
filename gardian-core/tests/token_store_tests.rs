@@ -277,3 +277,97 @@ async fn openbao_stale_index_is_reported() {
     );
     assert_eq!(store.revoke(&a.id).await.unwrap(), RevokeOutcome::NotFound);
 }
+
+// ── single-use ID tokens (Gardian#29) ────────────────────────────────────────────────────────
+
+fn key() -> String {
+    // a replay key is a 64-char hex digest
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+async fn single_use_contract(store: std::sync::Arc<dyn TokenStore>) {
+    let future = Utc::now() + Duration::seconds(300);
+
+    // first use wins, every later use is a replay; keys are independent
+    let (a, b) = (key(), key());
+    assert!(store.consume_id_token(&a, future).await.unwrap());
+    assert!(!store.consume_id_token(&a, future).await.unwrap());
+    assert!(!store.consume_id_token(&a, future).await.unwrap());
+    assert!(store.consume_id_token(&b, future).await.unwrap());
+
+    // atomic: of many concurrent exchanges of one token, exactly one succeeds
+    let k = key();
+    let handles: Vec<_> = (0..24)
+        .map(|_| {
+            let (s, k) = (store.clone(), k.clone());
+            tokio::spawn(async move { s.consume_id_token(&k, future).await.unwrap() })
+        })
+        .collect();
+    let mut wins = 0;
+    for h in handles {
+        if h.await.unwrap() {
+            wins += 1;
+        }
+    }
+    assert_eq!(wins, 1, "exactly one concurrent use may succeed");
+
+    // retention: entries past their retention time are purged and a purged key is usable again;
+    // live entries survive a purge.
+    let (old, live) = (key(), key());
+    assert!(store
+        .consume_id_token(&old, Utc::now() - Duration::seconds(5))
+        .await
+        .unwrap());
+    assert!(store.consume_id_token(&live, future).await.unwrap());
+    assert!(store.purge_expired().await.unwrap() >= 1);
+    assert!(
+        !store.consume_id_token(&live, future).await.unwrap(),
+        "live entry survives purge"
+    );
+    assert!(
+        store.consume_id_token(&old, future).await.unwrap(),
+        "expired entry was purged"
+    );
+}
+
+#[tokio::test]
+async fn memory_store_single_use() {
+    single_use_contract(std::sync::Arc::new(MemoryTokenStore::new())).await;
+}
+
+#[tokio::test]
+async fn openbao_store_single_use() {
+    let Some(store) = bao(&format!("_gardian-test/{}", uuid::Uuid::new_v4())) else {
+        eprintln!("skipped: GARDIAN_TEST_BAO_ADDR not set");
+        return;
+    };
+    single_use_contract(std::sync::Arc::new(store)).await;
+}
+
+#[tokio::test]
+async fn openbao_single_use_survives_restart_and_rejects_hostile_keys() {
+    let prefix = format!("_gardian-test/{}", uuid::Uuid::new_v4());
+    let Some(first) = bao(&prefix) else {
+        eprintln!("skipped: GARDIAN_TEST_BAO_ADDR not set");
+        return;
+    };
+    let k = key();
+    let future = Utc::now() + Duration::seconds(300);
+    assert!(first.consume_id_token(&k, future).await.unwrap());
+    drop(first);
+    let second = bao(&prefix).unwrap();
+    assert!(
+        !second.consume_id_token(&k, future).await.unwrap(),
+        "replay across restart"
+    );
+    for bad in ["../x", "a/b", "short", ""] {
+        assert!(
+            second.consume_id_token(bad, future).await.is_err(),
+            "{bad:?}"
+        );
+    }
+}

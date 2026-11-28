@@ -74,6 +74,14 @@ pub struct OidcPolicy {
     pub jwks_ttl_seconds: i64,
     /// Ordered claim → scope rules (all matching rules applied, additive).
     pub rules: Vec<OidcPolicyRule>,
+    /// Reject ID tokens with fewer than this many seconds left before `exp` (Gardian#29).
+    /// Default 30. A near-expiry token would otherwise yield a uselessly short RootToken.
+    #[serde(default = "default_min_remaining_seconds")]
+    pub min_remaining_seconds: i64,
+}
+
+fn default_min_remaining_seconds() -> i64 {
+    30
 }
 
 impl OidcPolicy {
@@ -95,8 +103,35 @@ struct OidcClaims {
     sub: String,
     iss: String,
     exp: i64,
+    /// Unique token id, when the IdP provides one. Used for single-use enforcement.
+    #[serde(default)]
+    jti: Option<String>,
     #[serde(default)]
     groups: Vec<String>,
+}
+
+/// Outcome of a validated OIDC authentication, with what the caller needs to enforce single use.
+#[derive(Debug, Clone)]
+pub struct OidcAuthResult {
+    pub token: RootToken,
+    /// Stable, non-reversible key for this ID token: `sha256(iss|jti)` when a `jti` is present,
+    /// otherwise `sha256` of the raw JWT. Never the token itself.
+    pub replay_key: String,
+    /// The ID token's own `exp`. Entries must be retained at least until `exp + leeway`.
+    pub id_token_exp: DateTime<Utc>,
+}
+
+/// `jsonwebtoken` accepts tokens up to this many seconds past `exp` (its default leeway of 60 s).
+/// Single-use records are retained for `exp + this` so a purged record can never be replayed
+/// inside the leeway window.
+pub const REPLAY_RETENTION_SKEW_SECONDS: i64 = 120;
+
+fn sha256_hex(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
 }
 
 // ── JWKS cache ───────────────────────────────────────────────────────────────
@@ -254,9 +289,13 @@ impl OidcAuth {
     }
 }
 
-#[async_trait]
-impl AuthBackend for OidcAuth {
-    async fn authenticate(&self, identity: &CallerIdentity) -> Result<RootToken> {
+impl OidcAuth {
+    /// Validate an ID token and issue a RootToken, returning the single-use key alongside it.
+    ///
+    /// This performs the minimum-remaining-lifetime check but **not** replay tracking (that
+    /// needs the token store): callers that must enforce single use (`POST /authorize`) call
+    /// `TokenStore::consume_id_token(result.replay_key, ...)` before honouring the result.
+    pub async fn authenticate_detailed(&self, identity: &CallerIdentity) -> Result<OidcAuthResult> {
         let raw_jwt = match identity {
             CallerIdentity::HumanOidc { token } => token,
             _ => {
@@ -307,6 +346,13 @@ impl AuthBackend for OidcAuth {
 
         let claims = token_data.claims;
 
+        // 4b. Minimum remaining lifetime (Gardian#29).
+        let remaining = claims.exp - Utc::now().timestamp();
+        if remaining < self.policy.min_remaining_seconds {
+            warn!(sub = %claims.sub, remaining, "OIDC token rejected: too short-lived");
+            return Err(GardianError::Rejected("too-short-lived".into()));
+        }
+
         // 5. Map claims → Gardian scopes.
         let scopes = self.derive_scopes(&claims);
         let scope_str = if scopes.is_empty() {
@@ -337,7 +383,22 @@ impl AuthBackend for OidcAuth {
 
         let mut token = make_root_token_with_expiry(&scope_str, expires_at);
         token.subject = Some(claims.sub.clone());
-        Ok(token)
+        let replay_key = match &claims.jti {
+            Some(jti) if !jti.is_empty() => sha256_hex(&format!("jti|{}|{}", claims.iss, jti)),
+            _ => sha256_hex(&format!("jwt|{}", raw_jwt)),
+        };
+        Ok(OidcAuthResult {
+            token,
+            replay_key,
+            id_token_exp: oidc_exp,
+        })
+    }
+}
+
+#[async_trait]
+impl AuthBackend for OidcAuth {
+    async fn authenticate(&self, identity: &CallerIdentity) -> Result<RootToken> {
+        Ok(self.authenticate_detailed(identity).await?.token)
     }
 
     async fn refresh(&self, _root_token: &RootToken) -> Result<RootToken> {
@@ -361,6 +422,7 @@ mod tests {
             issuer: "https://authentik.example.com/application/o/gardian/".into(),
             audience: "gardian".into(),
             jwks_ttl_seconds: 300,
+            min_remaining_seconds: 30,
             rules: vec![
                 OidcPolicyRule {
                     claim_match: ClaimMatch {
@@ -392,6 +454,7 @@ mod tests {
             sub: sub.into(),
             iss: "https://authentik.example.com/application/o/gardian/".into(),
             exp: i64::MAX,
+            jti: None,
             groups: groups.into_iter().map(String::from).collect(),
         }
     }

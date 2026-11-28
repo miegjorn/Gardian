@@ -404,7 +404,7 @@ All runtime configuration is via environment variables. The binary reads them at
 | `GARDIAN_TOKEN_STORE` | `memory` | Where RootTokens/AgentTokens live. `memory` (default): process-local, lost on restart. `openbao`: persisted in OpenBao KV v2 (needs `BAO_ADDR`/`BAO_TOKEN`/`BAO_MOUNT`); survives restarts and supports revocation. With `openbao`, the server refuses to start if the store is unusable, and returns `503` (fail closed) if it becomes unreachable. |
 | `GARDIAN_TOKEN_PREFIX` | `_gardian/tokens` | KV path prefix for the OpenBao token store. Only the SHA-256 of each token is stored, never the value. Ready-made `BAO_TOKEN` policy: [`docs/openbao-token-store-policy.hcl`](docs/openbao-token-store-policy.hcl). Agents must have no access to that path. |
 | `GARDIAN_CAPABILITIES_PATH` | `conventions/capabilities.yaml` | Path to the capability conventions YAML. If the file is absent, an empty convention is used and a warning is logged (all capability checks return `degraded`). |
-| `GARDIAN_OIDC_POLICY_PATH` | `conventions/oidc-policy.yaml` | Path to the OIDC identity → scope policy (issuer, audience, `jwks_ttl_seconds`, claim→scope `rules`). If the file exists and parses, `POST /authorize` is enabled. If it is absent, `POST /authorize` returns `501`; if it exists but fails to parse, a warning is logged and `POST /authorize` is disabled (`501`). Relative paths resolve against the server's working directory. See [`conventions/oidc-policy.yaml`](conventions/oidc-policy.yaml) for the format. |
+| `GARDIAN_OIDC_POLICY_PATH` | `conventions/oidc-policy.yaml` | Path to the OIDC identity → scope policy (issuer, audience, `jwks_ttl_seconds`, claim→scope `rules`). If the file exists and parses, `POST /authorize` is enabled. If it is absent, `POST /authorize` returns `501`; if it exists but fails to parse, a warning is logged and `POST /authorize` is disabled (`501`). Relative paths resolve against the server's working directory. See [`conventions/oidc-policy.yaml`](conventions/oidc-policy.yaml) for the format, including `min_remaining_seconds` (default 30). |
 | `BAO_ADDR` | _(unset)_ | OpenBao / Vault address (e.g. `http://openbao:8200`). Unset → fall back to `EnvFileBackend` reading `.env`. |
 | `BAO_TOKEN` | _(empty)_ | Token sent as `X-Vault-Token` to OpenBao |
 | `BAO_MOUNT` | `secret` | KV v2 mount name |
@@ -560,7 +560,11 @@ comma-split scope list recorded on the token (may be empty if no rule matched).
 `POST /tokens` is *also* gated by `Authorization: Bearer $GARDIAN_ROOT_TOKEN`, so an OIDC-issued
 RootToken alone does not unlock it.
 
-**Errors** — `401 Unauthorized` (malformed, expired, wrong-issuer/audience, or badly signed token;
+**Single use:** each ID token can be exchanged once; reuse returns `401` (audited as `replay`). Tokens with
+less than `min_remaining_seconds` left are also refused (`401`, `too-short-lived`). Each call needs a fresh ID
+token. Tracking is shared across replicas only with `GARDIAN_TOKEN_STORE=openbao`.
+
+**Errors** — `401 Unauthorized` (malformed, expired, wrong-issuer/audience, badly signed, replayed or near-expiry token;
 JWKS unreachable with a cold cache), `501 Not Implemented` (OIDC not configured).
 
 > **Security note:** this endpoint returns the RootToken value on the wire. See Gardian#18 (I-1) and

@@ -11,6 +11,7 @@
 //! - `revoke(id)` removes the token so that every later `get_*` returns `None`.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
@@ -55,6 +56,12 @@ pub trait TokenStore: Send + Sync {
     async fn get_agent(&self, value: &str) -> Result<Option<AgentToken>>;
     /// Remove a token by id (cascading to children for a RootToken).
     async fn revoke(&self, id: &TokenId) -> Result<RevokeOutcome>;
+    /// Atomically mark an ID token as used (single-use enforcement, Gardian#29). `key` is the
+    /// non-reversible replay key from `OidcAuth::authenticate_detailed`; `retain_until` is when the
+    /// record may be forgotten. Returns `true` for the first use and `false` for every later one,
+    /// across replicas when the store is shared. `Err` means the store is unreachable and the
+    /// caller must fail closed.
+    async fn consume_id_token(&self, key: &str, retain_until: DateTime<Utc>) -> Result<bool>;
     /// Delete expired records. Returns how many were removed.
     async fn purge_expired(&self) -> Result<usize>;
 }

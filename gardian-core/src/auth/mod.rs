@@ -2,7 +2,7 @@ pub mod api_key;
 pub mod oidc;
 
 pub use api_key::ApiKeyAuth;
-pub use oidc::{OidcAuth, OidcPolicy};
+pub use oidc::{OidcAuth, OidcAuthResult, OidcPolicy, REPLAY_RETENTION_SKEW_SECONDS};
 
 use crate::error::Result;
 use crate::types::{RootToken, TokenId};

@@ -52,6 +52,10 @@ pub struct AdminAuditEntry {
     /// Issuance only: `"oidc"` or `"api_key"`.
     #[serde(default)]
     pub auth_method: Option<String>,
+    /// Denials only: coarse, non-leaking reason (`invalid_credentials`, `idp_unavailable`,
+    /// `too-short-lived`, `replay`, `store_error`).
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[async_trait]
