@@ -1,4 +1,5 @@
 pub mod auth_mw;
+pub mod config;
 pub mod routes;
 pub mod state;
 

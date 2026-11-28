@@ -403,12 +403,14 @@ All runtime configuration is via environment variables. The binary reads them at
 | `GARDIAN_ROOT_TOKEN` | _(unset)_ | Root bearer token required by `POST /tokens`. If unset, that endpoint fails closed (`401` always). |
 | `GARDIAN_TOKEN_STORE` | `memory` | Where RootTokens/AgentTokens live. `memory` (default): process-local, lost on restart. `openbao`: persisted in OpenBao KV v2 (needs `BAO_ADDR`/`BAO_TOKEN`/`BAO_MOUNT`); survives restarts and supports revocation. With `openbao`, the server refuses to start if the store is unusable, and returns `503` (fail closed) if it becomes unreachable. |
 | `GARDIAN_TOKEN_PREFIX` | `_gardian/tokens` | KV path prefix for the OpenBao token store. Only the SHA-256 of each token is stored, never the value. Ready-made `BAO_TOKEN` policy: [`docs/openbao-token-store-policy.hcl`](docs/openbao-token-store-policy.hcl). Agents must have no access to that path. |
-| `GARDIAN_CAPABILITIES_PATH` | `conventions/capabilities.yaml` | Path to the capability conventions YAML. If the file is absent, an empty convention is used and a warning is logged (all capability checks return `degraded`). |
+| `GARDIAN_CAPABILITIES_PATH` | `conventions/capabilities.yaml` (the container image sets `/etc/gardian/conventions/capabilities.yaml`) | Path to the capability conventions YAML (capabilities and per-address `policies:`). **If set, the file must exist and parse, otherwise the server refuses to start.** If unset and the default file is absent (local dev), an empty convention is used with a warning and every capability check returns `degraded`. A file that exists but is invalid is always a startup error. |
 | `GARDIAN_OIDC_POLICY_PATH` | `conventions/oidc-policy.yaml` | Path to the OIDC identity → scope policy (issuer, audience, `jwks_ttl_seconds`, claim→scope `rules`). If the file exists and parses, `POST /authorize` is enabled. If it is absent, `POST /authorize` returns `501`; if it exists but fails to parse, a warning is logged and `POST /authorize` is disabled (`501`). Relative paths resolve against the server's working directory. See [`conventions/oidc-policy.yaml`](conventions/oidc-policy.yaml) for the format, including `min_remaining_seconds` (default 30). |
 | `BAO_ADDR` | _(unset)_ | OpenBao / Vault address (e.g. `http://openbao:8200`). Unset → fall back to `EnvFileBackend` reading `.env`. |
 | `BAO_TOKEN` | _(empty)_ | Token sent as `X-Vault-Token` to OpenBao |
 | `BAO_MOUNT` | `secret` | KV v2 mount name |
 | `BAO_FIELD` | `value` | Field within each secret to return |
+
+> **`gardian-server --check-config`** loads the capabilities file (and the OIDC policy, if configured) exactly as startup does, prints a one-line summary and exits non-zero if the file is missing, empty or invalid. CI runs it against the built image so a missing runtime file cannot ship.
 
 > **`GARDIAN_MODE`** — set by the Helm chart as an informational label, but is not currently read by the binary. The binary always starts in server mode regardless of this variable.
 

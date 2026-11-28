@@ -1,17 +1,34 @@
 use gardian_core::{
     audit::StdoutAuditWriter,
-    auth::{ApiKeyAuth, OidcAuth, OidcPolicy},
+    auth::{ApiKeyAuth, OidcAuth},
     backend::{EnvFileBackend, OpenBaoBackend, SecretBackend},
     chain::Gardian,
-    convention::CapabilityConvention,
     token_store::{MemoryTokenStore, OpenBaoTokenStore, TokenStore},
 };
-use gardian_server::{auth_mw::RootAuth, resolve_port, routes, state::AppState};
+use gardian_server::{auth_mw::RootAuth, config, resolve_port, routes, state::AppState};
 use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
+
+    // `gardian-server --check-config`: verify the runtime files exist and parse, then exit.
+    // Used by CI against the built image so a missing file can never ship again (Gardian#36).
+    if std::env::args().any(|a| a == "--check-config") {
+        match config::check(
+            std::env::var("GARDIAN_CAPABILITIES_PATH").ok().as_deref(),
+            std::env::var("GARDIAN_OIDC_POLICY_PATH").ok().as_deref(),
+        ) {
+            Ok(summary) => {
+                println!("{summary}");
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("config check FAILED: {e:#}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     // Org from env (default: "occitan")
     let org = std::env::var("GARDIAN_ORG").unwrap_or_else(|_| "occitan".into());
@@ -41,63 +58,17 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    // Capability conventions
-    let caps_path = std::env::var("GARDIAN_CAPABILITIES_PATH")
-        .unwrap_or_else(|_| "conventions/capabilities.yaml".into());
-    let convention = if std::path::Path::new(&caps_path).exists() {
-        match CapabilityConvention::from_file(std::path::Path::new(&caps_path)) {
-            Ok(c) => {
-                tracing::info!(path = %caps_path, "loaded capability conventions");
-                c
-            }
-            Err(e) => {
-                tracing::warn!(
-                    path = %caps_path,
-                    error = %e,
-                    "capabilities parse failed — using empty convention"
-                );
-                CapabilityConvention::from_yaml("capabilities: {}")?
-            }
-        }
-    } else {
-        tracing::warn!(
-            path = %caps_path,
-            "capabilities file not found — all capability checks return degraded. \
-             Set GARDIAN_CAPABILITIES_PATH or place conventions/capabilities.yaml in the working directory."
-        );
-        CapabilityConvention::from_yaml("capabilities: {}")?
-    };
-
-    // OIDC backend — optional; POST /authorize returns 501 when not configured.
-    // Set GARDIAN_OIDC_POLICY_PATH (default: conventions/oidc-policy.yaml).
-    let oidc_path = std::env::var("GARDIAN_OIDC_POLICY_PATH")
-        .unwrap_or_else(|_| "conventions/oidc-policy.yaml".into());
-    let oidc: Option<Arc<OidcAuth>> = if std::path::Path::new(&oidc_path).exists() {
-        match OidcPolicy::from_file(std::path::Path::new(&oidc_path)) {
-            Ok(policy) => {
-                tracing::info!(
-                    issuer = %policy.issuer,
-                    audience = %policy.audience,
-                    "OIDC enabled — POST /authorize active"
-                );
-                Some(Arc::new(OidcAuth::new(policy, 3600)))
-            }
-            Err(e) => {
-                tracing::warn!(
-                    path = %oidc_path,
-                    error = %e,
-                    "OIDC policy parse failed — POST /authorize disabled"
-                );
-                None
-            }
-        }
-    } else {
-        tracing::info!(
-            path = %oidc_path,
-            "OIDC policy not found — POST /authorize disabled"
-        );
-        None
-    };
+    // Capability conventions and OIDC policy. A path that was explicitly configured must load
+    // (Gardian#36); see `gardian_server::config`.
+    let convention =
+        config::load_convention(std::env::var("GARDIAN_CAPABILITIES_PATH").ok().as_deref())?;
+    let oidc: Option<Arc<OidcAuth>> = config::load_oidc(
+        std::env::var("GARDIAN_OIDC_POLICY_PATH").ok().as_deref(),
+    )?
+    .map(|policy| {
+        tracing::info!("OIDC enabled; POST /authorize active");
+        Arc::new(OidcAuth::new(policy, 3600))
+    });
 
     let gardian = Arc::new(Gardian::new_embedded(
         auth, backend, convention, org, 3600, 300,
