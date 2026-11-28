@@ -725,6 +725,13 @@ acme/myproject/data-db/db_password  →  ACME_MYPROJECT_DATA_DB_DB_PASSWORD
 
 ---
 
+## Transport Security
+
+`gardian-server` serves plain HTTP; **TLS is delegated to infrastructure** (ingress or service mesh)
+and Gardian must never be reachable in plaintext outside the cluster network. See
+[docs/transport-security.md](docs/transport-security.md) for the required invariants and what the
+Caissa Helm chart currently does and does not provide.
+
 ## Auth Backends
 
 Three identity types are defined in `gardian-core::auth`:
