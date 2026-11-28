@@ -60,6 +60,19 @@ impl Gardian {
         token: &AgentToken,
         capability: &str,
     ) -> CredentialResult {
+        // Per-address policy first: a restricted identity gets "scope exceeded" for anything else,
+        // whether or not that capability exists or its secrets are present under its path.
+        if !self
+            .convention
+            .is_allowed(&token.address.policy_key(), capability)
+        {
+            return CredentialResult::Degraded(vec![DisabledCapability {
+                capability: capability.to_string(),
+                reason: DegradationReason::ScopeExceeded,
+                affected_tools: vec![],
+            }]);
+        }
+
         let cap_def = match self.convention.get(capability) {
             Some(c) => c,
             None => {

@@ -11,22 +11,47 @@ pub struct CapabilityDef {
     pub requires_approval: bool,
 }
 
+/// Per-address allow-list. An address with a policy may resolve **only** the listed capabilities;
+/// addresses without a policy keep the default behaviour (any defined capability, limited by the
+/// secrets that exist under their own path). Matching is exact on
+/// [`CompositionAddress::policy_key`](crate::address::CompositionAddress::policy_key).
+#[derive(Debug, Clone, Deserialize)]
+pub struct AddressPolicy {
+    pub address: String,
+    pub allow: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ConventionFile {
     capabilities: HashMap<String, CapabilityDef>,
+    #[serde(default)]
+    policies: Vec<AddressPolicy>,
 }
 
 #[derive(Debug, Clone)]
 pub struct CapabilityConvention {
     capabilities: HashMap<String, CapabilityDef>,
+    policies: HashMap<String, Vec<String>>,
 }
 
 impl CapabilityConvention {
     pub fn from_yaml(yaml: &str) -> Result<Self> {
         let file: ConventionFile =
             serde_yaml::from_str(yaml).map_err(|e| GardianError::Convention(e.to_string()))?;
+        let mut policies: HashMap<String, Vec<String>> = HashMap::new();
+        for p in file.policies {
+            if let Some(unknown) = p.allow.iter().find(|c| !file.capabilities.contains_key(*c)) {
+                return Err(GardianError::Convention(format!(
+                    "policy for '{}' allows undefined capability '{}'",
+                    p.address, unknown
+                )));
+            }
+            // Duplicate entries for one address are merged (union), never silently replaced.
+            policies.entry(p.address).or_default().extend(p.allow);
+        }
         Ok(Self {
             capabilities: file.capabilities,
+            policies,
         })
     }
 
@@ -37,6 +62,14 @@ impl CapabilityConvention {
 
     pub fn get(&self, capability: &str) -> Option<&CapabilityDef> {
         self.capabilities.get(capability)
+    }
+
+    /// `true` unless `policy_key` has a policy that does not list `capability`.
+    pub fn is_allowed(&self, policy_key: &str, capability: &str) -> bool {
+        match self.policies.get(policy_key) {
+            Some(allow) => allow.iter().any(|c| c == capability),
+            None => true,
+        }
     }
 
     pub fn all(&self) -> &HashMap<String, CapabilityDef> {
