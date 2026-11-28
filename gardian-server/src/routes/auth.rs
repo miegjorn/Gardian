@@ -30,11 +30,10 @@ pub async fn post_auth(
         .await
         .map_err(|_| StatusCode::UNAUTHORIZED)?;
 
-    state
-        .root_tokens
-        .write()
-        .await
-        .insert(token.value.clone(), token.clone());
+    state.tokens.put_root(&token).await.map_err(|e| {
+        tracing::error!("token store error: {}", e);
+        StatusCode::SERVICE_UNAVAILABLE
+    })?;
 
     Ok(Json(AuthResponse {
         token_id: token.id.0.clone(),
