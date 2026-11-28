@@ -56,11 +56,10 @@ pub async fn post_authorize(
         .map(String::from)
         .collect();
 
-    state
-        .root_tokens
-        .write()
-        .await
-        .insert(token.value.clone(), token.clone());
+    state.tokens.put_root(&token).await.map_err(|e| {
+        tracing::error!("token store error: {}", e);
+        StatusCode::SERVICE_UNAVAILABLE
+    })?;
 
     Ok(Json(AuthorizeResponse {
         token_id: token.id.0.clone(),
@@ -72,7 +71,6 @@ pub async fn post_authorize(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
 
     use std::sync::Arc;
 
@@ -84,7 +82,6 @@ mod tests {
     use gardian_core::chain::Gardian;
     use gardian_core::convention::CapabilityConvention;
     use tempfile::NamedTempFile;
-    use tokio::sync::RwLock;
     use tower::ServiceExt;
 
     use crate::auth_mw::RootAuth;
@@ -109,8 +106,7 @@ mod tests {
         let state = AppState {
             gardian,
             audit: Arc::new(StdoutAuditWriter),
-            root_tokens: Arc::new(RwLock::new(HashMap::new())),
-            agent_tokens: Arc::new(RwLock::new(HashMap::new())),
+            tokens: Arc::new(gardian_core::token_store::MemoryTokenStore::new()),
             oidc,
         };
         (state, env_file)
