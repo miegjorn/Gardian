@@ -775,6 +775,9 @@ and Gardian must never be reachable in plaintext outside the cluster network. Se
 [docs/transport-security.md](docs/transport-security.md) for the required invariants and what the
 Caissa Helm chart currently does and does not provide.
 
+> **Invariant I-1 (amended):** no *agent* ever holds a RootToken; `POST /authorize` (E-1) and
+> `POST /auth` (E-2) are the only, bounded bootstrap exceptions. See [docs/invariant-i1.md](docs/invariant-i1.md).
+
 ## Auth Backends
 
 Three identity types are defined in `gardian-core::auth`:
