@@ -16,6 +16,17 @@ pub enum CompositionAddress {
     },
 }
 
+/// One path segment of an address: ASCII letters, digits, `-`, `_`, `.` only, never empty and never
+/// `.` or `..`. Addresses become secret paths and URL path segments, so anything else (`/`, `?`,
+/// `#`, `%`, NUL, Unicode look-alikes, dot segments) must never get through.
+pub fn valid_path_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 impl FromStr for CompositionAddress {
     type Err = GardianError;
 
@@ -23,6 +34,7 @@ impl FromStr for CompositionAddress {
         if s.is_empty() {
             return Err(GardianError::Config("empty address".into()));
         }
+        let invalid = || GardianError::Config("invalid address".into());
         // "fondament/app-architect" or "fondament/app-architect+breaker" → Role
         // "project/facet+stance" or "project+stance" → Composed
         let (path, stance_part) = if let Some((p, st)) = s.split_once('+') {
@@ -30,6 +42,15 @@ impl FromStr for CompositionAddress {
         } else {
             (s, None)
         };
+
+        if !path.split('/').all(valid_path_segment) {
+            return Err(invalid());
+        }
+        if let Some(st) = stance_part {
+            if !valid_path_segment(st) {
+                return Err(invalid());
+            }
+        }
 
         if path.starts_with("fondament/") {
             Ok(CompositionAddress::Role {

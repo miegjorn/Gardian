@@ -43,7 +43,11 @@ fn unavailable<E: std::fmt::Display>(e: E) -> GardianError {
 impl OpenBaoTokenStore {
     pub fn new(addr: String, token: String, mount: String, prefix: String) -> Self {
         Self {
-            client: Client::new(),
+            client: Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .build()
+                .expect("static reqwest client config is valid"),
             addr: addr.trim_end_matches('/').to_string(),
             token,
             mount,
