@@ -418,9 +418,18 @@ async fn mints_a_narrow_token_and_returns_the_agreed_shape() {
         data.claims["iat"].as_i64().unwrap(),
         data.claims["exp"].as_i64().unwrap(),
     );
+    assert_eq!(
+        exp - iat,
+        600,
+        "JWT must be valid for exactly 10 min counting the 60 s backdate"
+    );
     assert!(
-        exp - iat <= 600 && exp > Utc::now().timestamp(),
-        "JWT lifetime must be <= 10 min"
+        iat >= t0 - 60 - 1 && iat <= t1 - 60 + 1,
+        "iat must be now - 60 s (clock-skew allowance), got {iat} vs {t0}..{t1}"
+    );
+    assert!(
+        exp > Utc::now().timestamp(),
+        "the JWT must not already be expired"
     );
 }
 
@@ -447,6 +456,15 @@ async fn audit_records_app_repo_and_permissions_but_never_the_token_or_key() {
     assert!(
         !line.contains("PRIVATE KEY") && !line.contains(env.pem.lines().nth(1).unwrap()),
         "key in audit"
+    );
+    assert_eq!(
+        entries[0].secret_paths,
+        vec![
+            "occitan/farga-github-app-id".to_string(),
+            "occitan/farga-github-app-installation-id".to_string(),
+            "occitan/farga-github-app-private-key".to_string(),
+        ],
+        "the shared paths read must be audited"
     );
 }
 
