@@ -52,6 +52,13 @@ pub fn validate_api_base(base: &str, allow_loopback_http: bool) -> Result<String
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
+/// The host of an API base, for logging (never the full URL). Handles IPv6 literals.
+pub fn api_base_host(base: &str) -> Option<String> {
+    reqwest::Url::parse(base)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+}
+
 /// What the caller wants minted.
 pub struct MintRequest<'a> {
     pub app_id: &'a str,
@@ -129,7 +136,7 @@ pub struct GithubAppMinter {
 
 impl Default for GithubAppMinter {
     fn default() -> Self {
-        Self::new(DEFAULT_API_BASE)
+        Self::build(DEFAULT_API_BASE)
     }
 }
 
@@ -155,7 +162,15 @@ fn plain_id(s: &str, digits_only: bool) -> bool {
 }
 
 impl GithubAppMinter {
-    pub fn new(api_base: &str) -> Self {
+    /// A minter for a configured API base. The base is validated here (https only; plain http to
+    /// loopback only when `allow_loopback_http` is set, which tests do), so the rule cannot be
+    /// bypassed by building a minter from code.
+    pub fn try_new(api_base: &str, allow_loopback_http: bool) -> Result<Self, &'static str> {
+        let base = validate_api_base(api_base, allow_loopback_http)?;
+        Ok(Self::build(&base))
+    }
+
+    fn build(api_base: &str) -> Self {
         let client = reqwest::Client::builder()
             .timeout(StdDuration::from_secs(10))
             .connect_timeout(StdDuration::from_secs(5))
@@ -336,6 +351,26 @@ mod tests {
         // the flag does not open plain http to anything else
         assert!(validate_api_base("http://api.github.com", true).is_err());
         assert!(validate_api_base("http://10.0.0.5", true).is_err());
+    }
+
+    #[test]
+    fn the_https_rule_cannot_be_bypassed_by_building_a_minter_from_code() {
+        assert!(GithubAppMinter::try_new("https://api.github.com", false).is_ok());
+        assert!(GithubAppMinter::try_new("http://api.github.com", false).is_err());
+        assert!(GithubAppMinter::try_new("http://api.github.com", true).is_err());
+        assert!(GithubAppMinter::try_new("http://127.0.0.1:9", false).is_err());
+        assert!(GithubAppMinter::try_new("http://127.0.0.1:9", true).is_ok());
+        assert!(GithubAppMinter::try_new("https://u:p@x.example", true).is_err());
+    }
+
+    #[test]
+    fn api_base_host_handles_ipv6_and_never_returns_the_full_url() {
+        assert_eq!(
+            api_base_host("https://ghe.example.com:8443/api/v3").as_deref(),
+            Some("ghe.example.com")
+        );
+        assert_eq!(api_base_host("http://[::1]:8080").as_deref(), Some("[::1]"));
+        assert_eq!(api_base_host("not a url"), None);
     }
 
     #[test]

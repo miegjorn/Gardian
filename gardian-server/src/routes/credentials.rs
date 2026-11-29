@@ -37,6 +37,33 @@ pub async fn post_resolve(
         })?
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
+    // A permitted minting capability is audited BEFORE GitHub is contacted, so a failing audit
+    // sink stops the mint (no token is created that nobody recorded). Refused identities do not
+    // reach this point with a mint, so they leave only their `Denied` entry.
+    if state.gardian.would_mint(&token.address, &req.capability) {
+        let attempt = AuditEntry {
+            timestamp: Utc::now(),
+            caller: token.address.clone(),
+            caller_context: CallerContext::Daemon {
+                name: "gardian-server".into(),
+            },
+            capability: req.capability.clone(),
+            outcome: AuditOutcome::Attempt,
+            secret_paths: vec![],
+            token_id: token.id.clone(),
+            minted: None,
+        };
+        if let Err(e) = state.audit.write(attempt).await {
+            tracing::error!(
+                caller = %token.address,
+                capability = %req.capability,
+                "audit write failed; not minting: {}",
+                e
+            );
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    }
+
     match state
         .gardian
         .resolve_credentials(&token, &req.capability)

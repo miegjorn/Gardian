@@ -49,9 +49,28 @@ impl Gardian {
     }
 
     /// Point the GitHub App minter at another API base URL (GitHub Enterprise, or a mock in tests).
-    pub fn with_github_api_base(mut self, base: &str) -> Self {
-        self.github = GithubAppMinter::new(base);
-        self
+    ///
+    /// The base is validated: https only, and plain http to loopback only when
+    /// `allow_loopback_http` is set (tests). Returns the reason if it is refused.
+    pub fn try_with_github_api_base(
+        mut self,
+        base: &str,
+        allow_loopback_http: bool,
+    ) -> Result<Self, &'static str> {
+        self.github = GithubAppMinter::try_new(base, allow_loopback_http)?;
+        Ok(self)
+    }
+
+    /// `true` if resolving `capability` for `address` would mint a token (the capability is a
+    /// minting one and the address is permitted). The server writes an audit *attempt* before
+    /// such a resolve, so a failing audit sink stops it before GitHub is contacted.
+    pub fn would_mint(&self, address: &CompositionAddress, capability: &str) -> bool {
+        self.convention
+            .get(capability)
+            .is_some_and(|d| d.kind == CapabilityKind::GithubAppToken)
+            && self
+                .convention
+                .is_permitted(&address.policy_key(), capability)
     }
 
     pub async fn authenticate(&self, identity: CallerIdentity) -> Result<RootToken> {
@@ -170,6 +189,21 @@ impl Gardian {
             ));
         };
 
+        // Bounded concurrency: wait a few seconds for a slot, then fail closed. Taken BEFORE the
+        // secrets are read, so the App key is not held in memory while waiting.
+        let _permit = match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.mint_permits.clone().acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(p)) => p,
+            _ => {
+                return CredentialResult::Unavailable(GardianError::BackendUnavailable(
+                    "too many concurrent token mints".to_string(),
+                ))
+            }
+        };
         let mut values = Vec::with_capacity(3);
         let mut secret_paths = Vec::with_capacity(3);
         for name in [
@@ -190,20 +224,6 @@ impl Gardian {
         let (app_id, installation_id, private_key) =
             (values[0].trim(), values[1].trim(), values[2].as_str());
 
-        // Bounded concurrency: wait a few seconds for a slot, then fail closed.
-        let _permit = match tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            self.mint_permits.clone().acquire_owned(),
-        )
-        .await
-        {
-            Ok(Ok(p)) => p,
-            _ => {
-                return CredentialResult::Unavailable(GardianError::BackendUnavailable(
-                    "too many concurrent token mints".to_string(),
-                ))
-            }
-        };
         let minted = self
             .github
             .mint(&MintRequest {

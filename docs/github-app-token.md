@@ -33,7 +33,8 @@ The choice is the owner's; both are config-only.
    - Pull requests: **Read and write**
    - (Metadata: Read-only is added automatically.) No organisation or account permissions.
 5. **Where can this GitHub App be installed?** *Only on this account*. Click **Create GitHub App**.
-6. Note the **App ID** (numeric, at the top of the App's settings page; it is not the Client ID).
+6. Note the **App ID** (numeric, at the top of the App's settings page). It must be **digits only**:
+   the Client ID (`Iv1.…`) is a different value and is rejected.
 7. **Generate a private key** (bottom of the same page). A `.pem` file downloads; treat it like a
    password.
 
@@ -196,7 +197,9 @@ To reuse the existing `guilhem-bot` App instead, change those three names in `ca
 `github-app-id`, `github-app-installation-id`, `github-app-private-key` (the paths Caissa already
 seeds). That is a YAML-only change (covered by a test) with a security caveat, see below.
 
-Optional env: `GARDIAN_GITHUB_API_URL` (default `https://api.github.com`; for GitHub Enterprise; must be https, see the threat model).
+Optional env: `GARDIAN_GITHUB_API_URL` (default `https://api.github.com`; for GitHub Enterprise;
+must be https, see the threat model). **An empty value is a startup failure**, so a Helm value that
+renders to an empty string would crash-loop the pod: leave the variable unset instead.
 
 The config is validated at startup (`gardian-server --check-config` too): the capability needs a
 `github` section and a `secrets_path`; repository and permission names are checked; levels must be
@@ -261,21 +264,29 @@ Redirects are not followed; the HTTP client has a 5 s connect and 10 s total tim
 | GitHub 422 (repo not in the installation / permission not granted) | `degraded`, `upstream rejected: ... (HTTP 422)` |
 | GitHub unreachable, timeout, 429, 5xx | HTTP **503** (fail closed; retry) |
 | GitHub 401/403/404 (bad key, wrong ids, App suspended), malformed or over-broad answer, invalid key/ids | HTTP **503** (operator must fix) |
+| The audit entry cannot be written (before the mint, or for the result) | HTTP **500**; no token is returned |
 
 Reasons shown to callers and logged are **static strings or status codes**. A GitHub response body,
 a token, a key or an upstream error string is never placed in a response, a reason or a log line.
 
 ## Audit
 
-Each mint writes one audit entry: capability, caller address, token id, the shared `secret_paths`
-read, and a `minted` record with `provider`, `app_id`, `installation_id`, `repositories` and
-`permissions`. It never contains the token or the private key. **If the audit entry cannot be
-written, the token is not returned** (HTTP 500; the minted token simply expires unused).
+A permitted mint leaves **two** audit entries. First an `Attempt` entry, written **before** GitHub
+is contacted (if it cannot be written the request fails with HTTP 500 and GitHub is never called).
+Then the result: capability, caller address, token id, the shared `secret_paths` read, and a
+`minted` record with `provider`, `app_id`, `installation_id`, `repositories` and `permissions`.
+Neither contains the token or the private key. **If the result entry cannot be written, the token
+is not returned** (HTTP 500).
+
+> **Honest limit:** the production audit writer today is `StdoutAuditWriter`, whose `write` can never
+> fail, so those 500s are unreachable until a sink that can fail (a file, a remote writer) is used.
+> The behaviour is tested with a failing writer. An identity refused by policy never reaches the
+> attempt entry; it leaves only its `Denied` entry.
 **Deliberate non-change:** on the *static* resolve path (all pre-existing capabilities) a failed audit
 write is still only logged as a warning and the credentials are returned, so existing capabilities
 behave exactly as before; fail-closed auditing applies to minted tokens only.
-Other outcomes are audited too: a policy refusal as `Denied`, a secret/upstream problem as
-`Degraded`, and a 503 as `Unavailable` (caller and capability are in the log line as well).
+Audit outcomes: `Attempt` (before a mint), `Resolved`, `Denied` (policy refusal), `Degraded`
+(secret or upstream problem) and `Unavailable` (a 503); caller and capability are also in the log line.
 
 ## Operations
 
@@ -287,6 +298,17 @@ Other outcomes are audited too: a policy refusal as `Denied`, a secret/upstream 
   App / uninstall it from the repository on GitHub. Minted tokens already issued live up to 1 h.
 - **Caissa's shell minting** (`sandbox/mint-github-token.sh`) is unchanged; it still places the App
   key in those pods. This capability is the path for components that should not hold the key.
+
+## Config validation notes
+
+- Policy addresses must be `/`-separated plain segments (`[A-Za-z0-9._-]`, at most 128 each, 512 in
+  total) with no `+stance`, no spaces and no empty segments, and each address may appear only once;
+  otherwise the file does not load (a policy that could never match would silently leave the identity
+  on the default-allow path). Case matters: `Occitan/x` is not `occitan/x`.
+- `scope` must be `org` or `project`.
+- `requires_approval` is parsed but **never enforced** today; do not rely on it.
+- Addresses read back from a stored token record are re-validated, so a tampered record cannot
+  smuggle a traversal address.
 
 ## Not covered / follow-ups
 

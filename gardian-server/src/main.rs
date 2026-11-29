@@ -76,20 +76,18 @@ async fn main() -> anyhow::Result<()> {
 
     let mut gardian = Gardian::new_embedded(auth, backend, convention, org, 3600, 300);
     // GitHub App token minting talks to api.github.com unless overridden (GitHub Enterprise).
+    let allow_http_loopback = std::env::var("GARDIAN_GITHUB_API_ALLOW_HTTP_LOOPBACK").ok();
     if let Some(base) = config::load_github_api_base(
         std::env::var("GARDIAN_GITHUB_API_URL").ok().as_deref(),
-        std::env::var("GARDIAN_GITHUB_API_ALLOW_HTTP_LOOPBACK")
-            .ok()
-            .as_deref(),
+        allow_http_loopback.as_deref(),
     )? {
         // log the host only: never the full URL
-        let host = base
-            .split("//")
-            .nth(1)
-            .and_then(|r| r.split(['/', ':']).next())
-            .unwrap_or("?");
-        tracing::info!(host, "GitHub API base overridden");
-        gardian = gardian.with_github_api_base(&base);
+        let host = gardian_core::github_app::api_base_host(&base).unwrap_or_default();
+        tracing::info!(host = %host, "GitHub API base overridden");
+        // already validated by `load_github_api_base`; `try_with_github_api_base` re-checks
+        gardian = gardian
+            .try_with_github_api_base(&base, allow_http_loopback.as_deref() == Some("1"))
+            .map_err(|e| anyhow::anyhow!("GARDIAN_GITHUB_API_URL: {e}"))?;
     }
     let gardian = Arc::new(gardian);
     let audit = Arc::new(StdoutAuditWriter);
