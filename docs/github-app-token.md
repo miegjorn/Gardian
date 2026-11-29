@@ -65,6 +65,16 @@ unset APP_ID INSTALL_ID
 shred -u /path/to/downloaded-key.pem    # the only copy now lives in OpenBao
 ```
 
+How the `.pem` stays off the command line: `scripts/seed-secret.sh occitan/farga-github-app-private-key
+< file.pem` redirects the *file contents* into the script's stdin. Only the file's path appears on the
+command line, never its contents, so the key is not in argv, `ps` or shell history. (Do not use
+`echo "$(cat key.pem)"` or pass the key as an argument.) After seeding, remove every local copy:
+the browser download (check `~/Downloads`), any renamed copy and the trash. `shred -u` is best
+effort: on journaling or copy-on-write file systems (and WSL) overwritten blocks may survive, so
+also keep the key off synced folders and treat the **GitHub App's key list as the real control**:
+if a copy might have leaked, generate a new key in the App settings, re-seed, and delete the old one.
+To confirm the seed worked without printing the key: resolve `farga_docs_pr` as in step 4.
+
 If you reuse `guilhem-bot` instead, nothing needs seeding (`occitan/github-app-*` already exist);
 do **not** overwrite those paths with a different App's values, Guilhem and the component agents
 use them.
@@ -85,21 +95,79 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+jso
 An identity other than `occitan/farga-optimizer` must get `degraded` / `scope exceeded` for the same
 capability.
 
-## Caller contract
+## Caller contract (exact shapes, for the Farga side)
 
-```
-POST /credentials/resolve   {"agent_token": "<agent token>", "capability": "farga_docs_pr"}
--> 200 {"status": "resolved",
-        "credentials": {"github_token": "ghs_..."},
-        "expires_at": "2026-11-29T12:00:00+00:00"}
+Capability `farga_docs_pr`, identity `occitan/farga-optimizer`. In-cluster URL
+`http://gardian.occitan-system.svc:7400` (plain HTTP inside the cluster, see
+[transport-security.md](./transport-security.md)).
+
+**Request** (no `Authorization` header: the agent token goes in the body):
+
+```http
+POST /credentials/resolve HTTP/1.1
+Content-Type: application/json
+
+{"agent_token": "<agent token for occitan/farga-optimizer>", "capability": "farga_docs_pr"}
 ```
 
-- `credentials.github_token` is an installation token limited to the configured repositories and
-  permissions. `expires_at` is additive and appears only for minted credentials.
-- Tokens last **one hour** (GitHub fixes this). Gardian does **not** cache: every resolve mints a
-  new token. Callers should resolve per PR, not store the token.
-- A refusal is HTTP 200 with `status: "degraded"` and a `motd` giving a static reason (see below),
-  not 403. Always check `status == "resolved"`.
+```sh
+curl -sS -X POST "$GARDIAN_URL/credentials/resolve" -H 'content-type: application/json' \
+  -d "{\"agent_token\":\"$AGENT_TOKEN\",\"capability\":\"farga_docs_pr\"}"
+```
+
+**Success** (`200`):
+
+```json
+{
+  "status": "resolved",
+  "credentials": { "github_token": "ghs_..." },
+  "motd": null,
+  "expires_at": "2026-11-29T13:04:05.123456789+00:00"
+}
+```
+
+- `credentials` contains exactly one key, `github_token`. Use it as `Authorization: Bearer <token>`
+  (or `x-access-token:<token>` for git over HTTPS) against `miegjorn/Farga` only.
+- `expires_at` is RFC 3339 and about one hour away. It is present **only** for minted credentials
+  (absent for static capabilities). `motd` is always present and `null` on success.
+- Do not store the token: resolve again for each PR (Gardian mints a fresh token every time).
+
+**Refused / not available** (`200`, **not** 403; always check `status`):
+
+```json
+{
+  "status": "degraded",
+  "credentials": {},
+  "motd": "degraded capabilities: farga_docs_pr (scope exceeded)"
+}
+```
+
+`motd` reasons: `scope exceeded` (identity not allowed), `secret not found` (App secrets not seeded),
+`upstream rejected: repository not in the app installation or permission not granted (HTTP 422)`.
+There is no `expires_at` and `credentials` is empty.
+
+**Errors:**
+
+| HTTP | Meaning |
+|---|---|
+| `401` | agent token unknown, expired (agent tokens last 1 h) or revoked; get a new one |
+| `503` | GitHub unreachable or refusing the App credentials, or the token store is down. Fail closed; retry later (the body is empty) |
+| `4xx` | malformed JSON / wrong content type |
+
+### How the caller obtains the agent token
+
+`/credentials/resolve` needs an **agent token** for `occitan/farga-optimizer`. A service must never
+hold the root bearer (`GARDIAN_ROOT_TOKEN`), and agent tokens live **1 hour (fixed)**. So the caller
+must be handed a *fresh agent token*, minted by Caissa's minter with `POST /auth` + `POST /tokens`
+(address `occitan/farga-optimizer`, see [farga-write-capability.md](./farga-write-capability.md)):
+
+- **Job per run (simplest):** the minter creates the agent token when it starts the optimizer Job
+  and passes it in (a Secret). One hour covers a run. No renewal logic in Farga.
+- **Long-running service:** the minter must refresh a Secret with a new agent token well before the
+  hour is up (every ~30 min), and the service must re-read it before each resolve. A service cannot
+  renew it itself, because renewal needs the root bearer.
+
+On `401` from resolve, re-read the Secret once; if still `401`, fail the run (do not retry in a loop).
 
 ## Configuration (`conventions/capabilities.yaml`)
 
