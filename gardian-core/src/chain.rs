@@ -64,7 +64,7 @@ impl Gardian {
         // whether or not that capability exists or its secrets are present under its path.
         if !self
             .convention
-            .is_allowed(&token.address.policy_key(), capability)
+            .is_permitted(&token.address.policy_key(), capability)
         {
             return CredentialResult::Degraded(vec![DisabledCapability {
                 capability: capability.to_string(),
@@ -98,7 +98,12 @@ impl Gardian {
             }
         }
 
-        let prefix = token.address.scope_prefix(&self.org);
+        // Shared-path capabilities read org-wide secrets; the policy check above is what keeps
+        // other identities out (they are default-deny).
+        let prefix = match &cap_def.secrets_path {
+            Some(shared) => shared.replace("{org}", &self.org),
+            None => token.address.scope_prefix(&self.org),
+        };
         let mut map = CredentialMap::new();
 
         for secret_key in &cap_def.secrets {
