@@ -86,6 +86,30 @@ Notes for the minter:
 - Always revoke at the end (step 4), also on failure paths, so a minter run leaves no live tokens.
 - Treat `resolved` as the only success; never log `$OUT`, `$ROOT`, `$AG` or `$FARGA_TOKEN`.
 
+## Agent tokens that must outlive the minter
+
+The cleanup step above (`DELETE /tokens/<root token_id>`) is right when the minter only keeps a
+**resolved secret**: revoking a root **cascades** to every agent token it issued.
+
+When the thing that must survive is the **agent token itself** (e.g. Caissa mints a token for
+`occitan/farga-optimizer` and hands it to a service, Caissa#151), do **not** revoke the root. Let the
+root expire on its own TTL (1 hour):
+
+- Natural expiry of a root does **not** cascade. Gardian removes only the expired record, and an
+  agent token is validated on its own expiry, never against its root. An agent token issued from a
+  root keeps working for its own full hour after that root has expired (pinned by
+  `gardian-core/tests/token_lifecycle_tests.rs`, both token stores).
+- A root value alone cannot mint anything: `POST /tokens` also needs the `GARDIAN_ROOT_TOKEN`
+  bearer. Leaving an unrevoked root to expire therefore adds very little exposure.
+- The agent token is exactly 1 hour and cannot be renewed by its holder; refresh it before it
+  expires by minting a new one. It can still be revoked individually with `DELETE /tokens/<id>`.
+- Once a root has expired, no new agent token can be minted from it.
+
+| Minter keeps | Root at the end |
+|---|---|
+| a resolved secret only | revoke it (cascades; leaves nothing live) |
+| the agent token itself | do not revoke; it expires within 1 h |
+
 ## Rotation
 
 1. Generate a new value and re-seed: `echo -n "$NEW" | scripts/seed-secret.sh occitan/org/occitan/farga-writer/farga_api_token`.
