@@ -15,6 +15,8 @@ pub struct MintedAudit {
     pub installation_id: String,
     pub repositories: Vec<String>,
     pub permissions: std::collections::BTreeMap<String, String>,
+    /// The shared secret paths read to mint (paths only, never values).
+    pub secret_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

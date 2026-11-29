@@ -12,6 +12,9 @@ use crate::types::{AgentToken, CredentialMap, RootToken, SecretPath, SecretValue
 use chrono::{Duration, Utc};
 use std::sync::Arc;
 
+/// At most this many GitHub App tokens are minted at once; others wait briefly, then get a 503.
+const MAX_CONCURRENT_MINTS: usize = 4;
+
 pub struct Gardian {
     auth: Arc<dyn AuthBackend>,
     backend: Arc<dyn SecretBackend>,
@@ -20,6 +23,8 @@ pub struct Gardian {
     ttl_seconds: i64,
     refresh_at_remaining: i64,
     github: GithubAppMinter,
+    /// Bounds concurrent GitHub mints (a cheap guard until real rate limiting, Gardian#41).
+    mint_permits: Arc<tokio::sync::Semaphore>,
 }
 
 impl Gardian {
@@ -39,6 +44,7 @@ impl Gardian {
             ttl_seconds,
             refresh_at_remaining,
             github: GithubAppMinter::default(),
+            mint_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_MINTS)),
         }
     }
 
@@ -165,16 +171,15 @@ impl Gardian {
         };
 
         let mut values = Vec::with_capacity(3);
+        let mut secret_paths = Vec::with_capacity(3);
         for name in [
             &spec.app_id_secret,
             &spec.installation_id_secret,
             &spec.private_key_secret,
         ] {
-            match self
-                .backend
-                .get(&SecretPath(format!("{}/{}", prefix, name)))
-                .await
-            {
+            let path = format!("{}/{}", prefix, name);
+            secret_paths.push(path.clone());
+            match self.backend.get(&SecretPath(path)).await {
                 Ok(SecretValue(v)) => values.push(v),
                 Err(GardianError::SecretNotFound(_)) => {
                     return degraded(DegradationReason::SecretNotFound)
@@ -185,6 +190,20 @@ impl Gardian {
         let (app_id, installation_id, private_key) =
             (values[0].trim(), values[1].trim(), values[2].as_str());
 
+        // Bounded concurrency: wait a few seconds for a slot, then fail closed.
+        let _permit = match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.mint_permits.clone().acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(p)) => p,
+            _ => {
+                return CredentialResult::Unavailable(GardianError::BackendUnavailable(
+                    "too many concurrent token mints".to_string(),
+                ))
+            }
+        };
         let minted = self
             .github
             .mint(&MintRequest {
@@ -208,6 +227,7 @@ impl Gardian {
                         installation_id: installation_id.to_string(),
                         repositories: spec.repositories.clone(),
                         permissions: spec.permissions.clone(),
+                        secret_paths,
                     },
                 }
             }

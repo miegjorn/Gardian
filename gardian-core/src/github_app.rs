@@ -21,6 +21,37 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_API_BASE: &str = "https://api.github.com";
 
+/// Largest GitHub response body accepted (a real answer is well under 4 KiB).
+const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+
+/// Validate a configured GitHub API base URL (`GARDIAN_GITHUB_API_URL`). The JWT signed with the
+/// App key is sent there, so it must be https (plain http only to loopback, and only when the
+/// test flag is set), carry no credentials, query or fragment. Returns the normalised base.
+pub fn validate_api_base(base: &str, allow_loopback_http: bool) -> Result<String, &'static str> {
+    if base.trim().is_empty() {
+        return Err("empty GitHub API URL");
+    }
+    let url = reqwest::Url::parse(base).map_err(|_| "invalid GitHub API URL")?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("GitHub API URL must not contain credentials");
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("GitHub API URL must not contain a query or fragment");
+    }
+    let host = url.host_str().ok_or("GitHub API URL has no host")?;
+    match url.scheme() {
+        "https" => {}
+        "http" => {
+            let loopback = matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1");
+            if !(allow_loopback_http && loopback) {
+                return Err("GitHub API URL must be https");
+            }
+        }
+        _ => return Err("GitHub API URL must be https"),
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
 /// What the caller wants minted.
 pub struct MintRequest<'a> {
     pub app_id: &'a str,
@@ -129,6 +160,7 @@ impl GithubAppMinter {
             .timeout(StdDuration::from_secs(10))
             .connect_timeout(StdDuration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .user_agent("gardian")
             .build()
             .expect("static reqwest client config is valid");
@@ -142,7 +174,7 @@ impl GithubAppMinter {
         if !plain_id(req.installation_id, true) {
             return Err(MintError::Misconfigured("invalid installation id"));
         }
-        if !plain_id(req.app_id, false) {
+        if !plain_id(req.app_id, true) {
             return Err(MintError::Misconfigured("invalid app id"));
         }
 
@@ -152,7 +184,9 @@ impl GithubAppMinter {
             exp: (now + Duration::seconds(540)).timestamp(),
             iss: req.app_id,
         };
-        let key = EncodingKey::from_rsa_pem(req.private_key_pem.as_bytes())
+        // Normalise CRLF line endings (a key pasted from Windows tooling).
+        let pem = req.private_key_pem.replace("\r\n", "\n");
+        let key = EncodingKey::from_rsa_pem(pem.as_bytes())
             .map_err(|_| MintError::Misconfigured("invalid app private key"))?;
         let jwt = encode(&Header::new(Algorithm::RS256), &claims, &key)
             .map_err(|_| MintError::Misconfigured("could not sign app jwt"))?;
@@ -201,9 +235,20 @@ impl GithubAppMinter {
             _ => return Err(MintError::Misconfigured("unexpected github response")),
         }
 
-        let parsed: TokenResponse = resp
-            .json()
+        // Bounded read: a hostile or broken endpoint cannot make us buffer an unbounded body.
+        let mut resp = resp;
+        let mut buf: Vec<u8> = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
+            .map_err(|_| MintError::Unreachable("github unreachable"))?
+        {
+            if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                return Err(MintError::Misconfigured("github response too large"));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        let parsed: TokenResponse = serde_json::from_slice(&buf)
             .map_err(|_| MintError::Misconfigured("malformed github response"))?;
         if parsed.token.is_empty() {
             return Err(MintError::Misconfigured("malformed github response"));
@@ -212,7 +257,12 @@ impl GithubAppMinter {
             .map_err(|_| MintError::Misconfigured("malformed github response"))?
             .with_timezone(&Utc);
 
-        // The token must not be broader than requested. GitHub always adds `metadata: read`.
+        // The token must not be broader than requested. A missing field is as bad as a wrong
+        // one: `permissions`, `repository_selection` and `repositories` must all be present.
+        if parsed.permissions.is_empty() {
+            return Err(MintError::Misconfigured("malformed github response"));
+        }
+        // GitHub always adds `metadata: read`.
         for (name, level) in &parsed.permissions {
             let allowed = match req.permissions.get(name) {
                 Some(asked) => rank(level) <= rank(asked),
@@ -224,25 +274,76 @@ impl GithubAppMinter {
                 ));
             }
         }
-        if let Some(sel) = &parsed.repository_selection {
-            if sel != "selected" {
-                return Err(MintError::Misconfigured(
-                    "github token broader than requested",
-                ));
-            }
+        if parsed.repository_selection.as_deref() != Some("selected") {
+            return Err(MintError::Misconfigured(
+                "github token broader than requested",
+            ));
         }
-        if let Some(repos) = &parsed.repositories {
-            let asked: Vec<String> = req.repositories.iter().map(|r| r.to_lowercase()).collect();
-            if repos.is_empty() || !repos.iter().all(|r| asked.contains(&r.name.to_lowercase())) {
-                return Err(MintError::Misconfigured(
-                    "github token broader than requested",
-                ));
-            }
+        let Some(repos) = parsed.repositories.as_ref() else {
+            return Err(MintError::Misconfigured(
+                "github token broader than requested",
+            ));
+        };
+        let asked: Vec<String> = req.repositories.iter().map(|r| r.to_lowercase()).collect();
+        if repos.is_empty() || !repos.iter().all(|r| asked.contains(&r.name.to_lowercase())) {
+            return Err(MintError::Misconfigured(
+                "github token broader than requested",
+            ));
         }
 
         Ok(InstallationToken {
             token: parsed.token,
             expires_at,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_base_must_be_https_without_credentials_query_or_fragment() {
+        assert_eq!(
+            validate_api_base("https://api.github.com", false).unwrap(),
+            "https://api.github.com"
+        );
+        assert_eq!(
+            validate_api_base("https://ghe.example.com/api/v3/", false).unwrap(),
+            "https://ghe.example.com/api/v3"
+        );
+        for bad in [
+            "",
+            "   ",
+            "api.github.com",
+            "http://api.github.com",
+            "ftp://api.github.com",
+            "https://user:pw@api.github.com",
+            "https://user@api.github.com",
+            "https://api.github.com?x=1",
+            "https://api.github.com#frag",
+            "http://127.0.0.1:9999", // loopback http needs the explicit flag
+            "file:///etc/passwd",
+        ] {
+            assert!(validate_api_base(bad, false).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn loopback_http_only_with_the_explicit_flag() {
+        assert!(validate_api_base("http://127.0.0.1:9999", true).is_ok());
+        assert!(validate_api_base("http://localhost:9999", true).is_ok());
+        // the flag does not open plain http to anything else
+        assert!(validate_api_base("http://api.github.com", true).is_err());
+        assert!(validate_api_base("http://10.0.0.5", true).is_err());
+    }
+
+    #[test]
+    fn installation_token_debug_is_redacted() {
+        let t = InstallationToken {
+            token: "ghs_secret".into(),
+            expires_at: Utc::now(),
+        };
+        assert!(!format!("{t:?}").contains("ghs_secret"));
     }
 }
