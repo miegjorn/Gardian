@@ -18,6 +18,9 @@ pub struct ResolveResponse {
     pub status: String,
     pub credentials: HashMap<String, String>,
     pub motd: Option<String>,
+    /// Present when the credential was minted just in time: when it stops working (RFC 3339).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
 }
 
 pub async fn post_resolve(
@@ -50,6 +53,7 @@ pub async fn post_resolve(
                 outcome: AuditOutcome::Resolved,
                 secret_paths: vec![],
                 token_id: token.id.clone(),
+                minted: None,
             };
             if let Err(e) = state.audit.write(entry).await {
                 tracing::warn!("audit write failed: {}", e);
@@ -58,6 +62,36 @@ pub async fn post_resolve(
                 status: "resolved".into(),
                 credentials: map.into_iter().map(|(k, v)| (k, v.0)).collect(),
                 motd: None,
+                expires_at: None,
+            }))
+        }
+        CredentialResult::Minted {
+            credentials,
+            expires_at,
+            audit,
+        } => {
+            // One audit entry per mint: capability, App ID, repositories, permissions. Never the
+            // token or the key.
+            let entry = AuditEntry {
+                timestamp: Utc::now(),
+                caller: token.address.clone(),
+                caller_context: CallerContext::Daemon {
+                    name: "gardian-server".into(),
+                },
+                capability: req.capability.clone(),
+                outcome: AuditOutcome::Resolved,
+                secret_paths: vec![],
+                token_id: token.id.clone(),
+                minted: Some(audit),
+            };
+            if let Err(e) = state.audit.write(entry).await {
+                tracing::warn!("audit write failed: {}", e);
+            }
+            Ok(Json(ResolveResponse {
+                status: "resolved".into(),
+                credentials: credentials.into_iter().map(|(k, v)| (k, v.0)).collect(),
+                motd: None,
+                expires_at: Some(expires_at.to_rfc3339()),
             }))
         }
         CredentialResult::Degraded(caps) => {
@@ -71,15 +105,21 @@ pub async fn post_resolve(
                 outcome: AuditOutcome::Degraded,
                 secret_paths: vec![],
                 token_id: token.id.clone(),
+                minted: None,
             };
             if let Err(e) = state.audit.write(entry).await {
                 tracing::warn!("audit write failed: {}", e);
             }
-            let missing: Vec<_> = caps.iter().map(|c| c.capability.as_str()).collect();
+            // Reasons are static strings from the resolver (never response bodies or secrets).
+            let missing: Vec<String> = caps
+                .iter()
+                .map(|c| format!("{} ({})", c.capability, c.reason_text()))
+                .collect();
             Ok(Json(ResolveResponse {
                 status: "degraded".into(),
                 credentials: HashMap::new(),
                 motd: Some(format!("degraded capabilities: {}", missing.join(", "))),
+                expires_at: None,
             }))
         }
         CredentialResult::Unavailable(err) => {

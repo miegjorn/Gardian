@@ -70,9 +70,13 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(OidcAuth::new(policy, 3600))
     });
 
-    let gardian = Arc::new(Gardian::new_embedded(
-        auth, backend, convention, org, 3600, 300,
-    ));
+    let mut gardian = Gardian::new_embedded(auth, backend, convention, org, 3600, 300);
+    // GitHub App token minting talks to api.github.com unless overridden (GitHub Enterprise).
+    if let Ok(base) = std::env::var("GARDIAN_GITHUB_API_URL") {
+        tracing::info!(base = %base, "GitHub API base overridden");
+        gardian = gardian.with_github_api_base(&base);
+    }
+    let gardian = Arc::new(gardian);
     let audit = Arc::new(StdoutAuditWriter);
 
     // Token store — GARDIAN_TOKEN_STORE=openbao persists tokens in OpenBao KV (restart-safe,

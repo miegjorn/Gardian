@@ -49,10 +49,22 @@ policies:
 
 fn gardian() -> Gardian {
     let secrets = HashMap::from([
-        ("occitan/shared/tok".to_string(), "shared-secret".to_string()),
-        ("occitan/org/occitan/consumer/k".to_string(), "consumer-k".to_string()),
-        ("occitan/org/other/thing/k".to_string(), "other-k".to_string()),
-        ("occitan/org/occitan/limited/k".to_string(), "limited-k".to_string()),
+        (
+            "occitan/shared/tok".to_string(),
+            "shared-secret".to_string(),
+        ),
+        (
+            "occitan/org/occitan/consumer/k".to_string(),
+            "consumer-k".to_string(),
+        ),
+        (
+            "occitan/org/other/thing/k".to_string(),
+            "other-k".to_string(),
+        ),
+        (
+            "occitan/org/occitan/limited/k".to_string(),
+            "limited-k".to_string(),
+        ),
     ]);
     Gardian::new_embedded(
         Arc::new(ApiKeyAuth::new(vec![("key".into(), "occitan".into())])),
@@ -65,15 +77,25 @@ fn gardian() -> Gardian {
 }
 
 async fn resolve(g: &Gardian, address: &str, cap: &str) -> CredentialResult {
-    let root = g.authenticate(CallerIdentity::ApiKey("key".into())).await.unwrap();
-    let tok = g.issue_agent_token(&root, &address.parse().unwrap()).await.unwrap();
+    let root = g
+        .authenticate(CallerIdentity::ApiKey("key".into()))
+        .await
+        .unwrap();
+    let tok = g
+        .issue_agent_token(&root, &address.parse().unwrap())
+        .await
+        .unwrap();
     g.resolve_credentials(&tok, cap).await
 }
 
 fn assert_refused(r: CredentialResult) {
     match r {
         CredentialResult::Degraded(d) => {
-            assert!(matches!(d[0].reason, DegradationReason::ScopeExceeded), "{:?}", d[0].reason)
+            assert!(
+                matches!(d[0].reason, DegradationReason::ScopeExceeded),
+                "{:?}",
+                d[0].reason
+            )
         }
         other => panic!("expected ScopeExceeded, got {other:?}"),
     }
@@ -143,8 +165,17 @@ fn the_shipped_capabilities_keep_their_semantics() {
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../conventions/capabilities.yaml"),
     )
     .unwrap();
-    for cap in ["jira_access", "gitlab_access", "github_access", "mysql_read", "slack_webhook"] {
-        assert!(!c.get(cap).unwrap().is_restricted(), "{cap} must stay unrestricted");
+    for cap in [
+        "jira_access",
+        "gitlab_access",
+        "github_access",
+        "mysql_read",
+        "slack_webhook",
+    ] {
+        assert!(
+            !c.get(cap).unwrap().is_restricted(),
+            "{cap} must stay unrestricted"
+        );
         assert!(c.is_permitted("some/unlisted/identity", cap), "{cap}");
     }
     assert!(c.is_permitted("occitan/farga-writer", "farga_write"));
@@ -157,7 +188,10 @@ fn invalid_shared_paths_are_rejected_at_load() {
         let yaml = format!(
             "capabilities:\n  c:\n    secrets: [k]\n    scope: org\n    secrets_path: \"{bad}\"\n"
         );
-        assert!(CapabilityConvention::from_yaml(&yaml).is_err(), "{bad:?} must be rejected");
+        assert!(
+            CapabilityConvention::from_yaml(&yaml).is_err(),
+            "{bad:?} must be rejected"
+        );
     }
     assert!(CapabilityConvention::from_yaml(
         "capabilities:\n  c:\n    secrets: [k]\n    scope: org\n    secrets_path: \"{org}/shared-1\"\n"

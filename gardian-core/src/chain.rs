@@ -1,11 +1,14 @@
 use crate::address::CompositionAddress;
+use crate::audit::MintedAudit;
 use crate::auth::{AuthBackend, CallerIdentity};
 use crate::backend::SecretBackend;
 use crate::convention::{
-    CapabilityConvention, CredentialResult, DegradationReason, DisabledCapability,
+    CapabilityConvention, CapabilityDef, CapabilityKind, CredentialResult, DegradationReason,
+    DisabledCapability,
 };
-use crate::error::Result;
-use crate::types::{AgentToken, CredentialMap, RootToken, SecretPath, TokenId};
+use crate::error::{GardianError, Result};
+use crate::github_app::{GithubAppMinter, MintError, MintRequest};
+use crate::types::{AgentToken, CredentialMap, RootToken, SecretPath, SecretValue, TokenId};
 use chrono::{Duration, Utc};
 use std::sync::Arc;
 
@@ -16,6 +19,7 @@ pub struct Gardian {
     org: String,
     ttl_seconds: i64,
     refresh_at_remaining: i64,
+    github: GithubAppMinter,
 }
 
 impl Gardian {
@@ -34,7 +38,14 @@ impl Gardian {
             org,
             ttl_seconds,
             refresh_at_remaining,
+            github: GithubAppMinter::default(),
         }
+    }
+
+    /// Point the GitHub App minter at another API base URL (GitHub Enterprise, or a mock in tests).
+    pub fn with_github_api_base(mut self, base: &str) -> Self {
+        self.github = GithubAppMinter::new(base);
+        self
     }
 
     pub async fn authenticate(&self, identity: CallerIdentity) -> Result<RootToken> {
@@ -106,6 +117,12 @@ impl Gardian {
         };
         let mut map = CredentialMap::new();
 
+        if cap_def.kind == CapabilityKind::GithubAppToken {
+            return self
+                .mint_github_app_token(capability, cap_def, &prefix)
+                .await;
+        }
+
         for secret_key in &cap_def.secrets {
             let path = SecretPath(format!("{}/{}", prefix, secret_key));
             match self.backend.get(&path).await {
@@ -123,6 +140,82 @@ impl Gardian {
         }
 
         CredentialResult::Resolved(map)
+    }
+
+    /// `kind: github_app_token`: read the App credentials from the capability's shared path and
+    /// mint a token limited to the configured repositories and permissions. The caller was already
+    /// authorised by the default-deny policy check in `resolve_credentials`.
+    async fn mint_github_app_token(
+        &self,
+        capability: &str,
+        def: &CapabilityDef,
+        prefix: &str,
+    ) -> CredentialResult {
+        let degraded = |reason| {
+            CredentialResult::Degraded(vec![DisabledCapability {
+                capability: capability.to_string(),
+                reason,
+                affected_tools: vec![],
+            }])
+        };
+        let Some(spec) = def.github.as_ref() else {
+            return CredentialResult::Unavailable(GardianError::Config(
+                "github_app_token capability without `github` section".into(),
+            ));
+        };
+
+        let mut values = Vec::with_capacity(3);
+        for name in [
+            &spec.app_id_secret,
+            &spec.installation_id_secret,
+            &spec.private_key_secret,
+        ] {
+            match self
+                .backend
+                .get(&SecretPath(format!("{}/{}", prefix, name)))
+                .await
+            {
+                Ok(SecretValue(v)) => values.push(v),
+                Err(GardianError::SecretNotFound(_)) => {
+                    return degraded(DegradationReason::SecretNotFound)
+                }
+                Err(e) => return CredentialResult::Unavailable(e),
+            }
+        }
+        let (app_id, installation_id, private_key) =
+            (values[0].trim(), values[1].trim(), values[2].as_str());
+
+        let minted = self
+            .github
+            .mint(&MintRequest {
+                app_id,
+                installation_id,
+                private_key_pem: private_key,
+                repositories: &spec.repositories,
+                permissions: &spec.permissions,
+            })
+            .await;
+        match minted {
+            Ok(t) => {
+                let mut credentials = CredentialMap::new();
+                credentials.insert("github_token".to_string(), SecretValue(t.token));
+                CredentialResult::Minted {
+                    credentials,
+                    expires_at: t.expires_at,
+                    audit: MintedAudit {
+                        provider: "github_app".into(),
+                        app_id: app_id.to_string(),
+                        installation_id: installation_id.to_string(),
+                        repositories: spec.repositories.clone(),
+                        permissions: spec.permissions.clone(),
+                    },
+                }
+            }
+            Err(MintError::Rejected(why)) => degraded(DegradationReason::UpstreamRejected(why)),
+            Err(e) => CredentialResult::Unavailable(GardianError::BackendUnavailable(
+                e.reason().to_string(),
+            )),
+        }
     }
 
     pub fn needs_refresh(&self, token: &AgentToken) -> bool {
