@@ -271,6 +271,9 @@ Each mint writes one audit entry: capability, caller address, token id, the shar
 read, and a `minted` record with `provider`, `app_id`, `installation_id`, `repositories` and
 `permissions`. It never contains the token or the private key. **If the audit entry cannot be
 written, the token is not returned** (HTTP 500; the minted token simply expires unused).
+**Deliberate non-change:** on the *static* resolve path (all pre-existing capabilities) a failed audit
+write is still only logged as a warning and the credentials are returned, so existing capabilities
+behave exactly as before; fail-closed auditing applies to minted tokens only.
 Other outcomes are audited too: a policy refusal as `Denied`, a secret/upstream problem as
 `Degraded`, and a 503 as `Unavailable` (caller and capability are in the log line as well).
 
@@ -287,6 +290,7 @@ Other outcomes are audited too: a policy refusal as `Denied`, a secret/upstream 
 
 ## Not covered / follow-ups
 
+- Zeroizing the App private key in memory after use (needs an extra dependency; noted on Gardian#39).
 - Live verification against the real App (Occitan#41).
 - Per-call repository or permission selection by the caller (deliberately fixed in config).
 - Caching to save GitHub round-trips (not needed at the expected volume).
