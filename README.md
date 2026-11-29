@@ -810,6 +810,13 @@ Caissa Helm chart currently does and does not provide.
 > **Invariant I-1 (amended):** no *agent* ever holds a RootToken; `POST /authorize` (E-1) and
 > `POST /auth` (E-2) are the only, bounded bootstrap exceptions. See [docs/invariant-i1.md](docs/invariant-i1.md).
 
+### GitHub App tokens
+
+A capability with `kind: github_app_token` mints a short-lived GitHub App installation token at
+`/credentials/resolve` (default-deny; the App key never leaves Gardian). See
+[docs/github-app-token.md](docs/github-app-token.md). Optional env `GARDIAN_GITHUB_API_URL`
+(default `https://api.github.com`).
+
 ### Per-address capability policies
 
 `conventions/capabilities.yaml` may carry a `policies:` allow-list restricting an address to named
