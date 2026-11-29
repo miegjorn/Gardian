@@ -94,4 +94,6 @@ pub enum AuditOutcome {
     Denied,
     /// The credential could not be produced (upstream or store unavailable).
     Unavailable,
+    /// Written *before* a minting call, so a failing audit sink stops it (Gardian#44).
+    Attempt,
 }

@@ -46,6 +46,8 @@ impl OpenBaoTokenStore {
             client: Client::builder()
                 .timeout(std::time::Duration::from_secs(10))
                 .connect_timeout(std::time::Duration::from_secs(5))
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
                 .build()
                 .expect("static reqwest client config is valid"),
             addr: addr.trim_end_matches('/').to_string(),

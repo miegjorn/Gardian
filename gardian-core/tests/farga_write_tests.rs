@@ -149,10 +149,10 @@ fn policy_referencing_undefined_capability_is_rejected() {
 }
 
 #[test]
-fn duplicate_policies_for_one_address_are_merged() {
-    let c = CapabilityConvention::from_yaml(
+fn duplicate_policies_for_one_address_are_rejected() {
+    let r = CapabilityConvention::from_yaml(
         "capabilities:\n  a:\n    secrets: [s]\n    scope: org\n  b:\n    secrets: [t]\n    scope: org\npolicies:\n  - address: x/y\n    allow: [a]\n  - address: x/y\n    allow: [b]\n",
-    )
-    .unwrap();
-    assert!(c.is_allowed("x/y", "a") && c.is_allowed("x/y", "b"));
+    );
+    // two entries for one address used to be unioned, silently widening access
+    assert!(r.is_err());
 }

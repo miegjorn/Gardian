@@ -234,6 +234,22 @@ impl AuditWriter for Capture {
     }
 }
 
+/// Succeeds for the `Attempt` entry and fails for every other entry (the result).
+#[derive(Default)]
+struct FailAfterAttempt(Mutex<Vec<AuditEntry>>);
+
+#[async_trait]
+impl AuditWriter for FailAfterAttempt {
+    async fn write(&self, e: AuditEntry) -> Result<()> {
+        if matches!(e.outcome, gardian_core::types::AuditOutcome::Attempt) {
+            self.0.lock().unwrap().push(e);
+            Ok(())
+        } else {
+            Err(GardianError::Io("disk full".into()))
+        }
+    }
+}
+
 /// An audit writer that always fails.
 struct FailingAudit;
 
@@ -300,7 +316,8 @@ async fn setup(api_base: &str, include_key: bool) -> Option<Env> {
         3600,
         300,
     )
-    .with_github_api_base(api_base);
+    .try_with_github_api_base(api_base, true)
+    .unwrap();
 
     let tokens = Arc::new(MemoryTokenStore::new());
     for (value, address) in [
@@ -441,8 +458,24 @@ async fn audit_records_app_repo_and_permissions_but_never_the_token_or_key() {
     };
     resolve(&env, OPTIMIZER, "farga_docs_pr").await;
 
-    let entries = env.audit.0.lock().unwrap().clone();
-    assert_eq!(entries.len(), 1);
+    let all = env.audit.0.lock().unwrap().clone();
+    // an attempt is written BEFORE GitHub is contacted, then the result
+    assert_eq!(all.len(), 2);
+    assert!(
+        matches!(all[0].outcome, gardian_core::types::AuditOutcome::Attempt),
+        "{:?}",
+        all[0].outcome
+    );
+    assert!(
+        all[0].minted.is_none(),
+        "an attempt carries no mint details"
+    );
+    assert!(
+        matches!(all[1].outcome, gardian_core::types::AuditOutcome::Resolved),
+        "{:?}",
+        all[1].outcome
+    );
+    let entries = [all[1].clone()];
     let m = entries[0].minted.as_ref().expect("mint must be audited");
     assert_eq!(m.provider, "github_app");
     assert_eq!(m.app_id, "12345");
@@ -638,7 +671,8 @@ async fn an_invalid_private_key_is_503_without_calling_github() {
             3600,
             300,
         )
-        .with_github_api_base(&base),
+        .try_with_github_api_base(&base, true)
+        .unwrap(),
     );
     let (st, body) = resolve(&env, OPTIMIZER, "farga_docs_pr").await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
@@ -694,7 +728,8 @@ async fn reusing_guilhem_bot_credentials_is_a_yaml_only_change() {
             3600,
             300,
         )
-        .with_github_api_base(&base),
+        .try_with_github_api_base(&base, true)
+        .unwrap(),
     );
     let (st, body) = resolve(&env, OPTIMIZER, "farga_docs_pr").await;
     assert_eq!(st, StatusCode::OK, "{body}");
@@ -784,7 +819,8 @@ async fn padded_ids_and_crlf_keys_still_mint() {
             3600,
             300,
         )
-        .with_github_api_base(&base),
+        .try_with_github_api_base(&base, true)
+        .unwrap(),
     );
     let (st, body) = resolve(&env, OPTIMIZER, "farga_docs_pr").await;
     assert_eq!(st, StatusCode::OK, "{body}");
@@ -810,6 +846,14 @@ async fn identity_variants_are_not_the_listed_identity() {
         );
     }
     assert_eq!(mock.hits.load(Ordering::SeqCst), 0);
+    // refused variants leave only a `Denied` entry: they never reach the attempt step
+    {
+        let entries = env.audit.0.lock().unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(entries
+            .iter()
+            .all(|e| matches!(e.outcome, gardian_core::types::AuditOutcome::Denied)));
+    }
     // a stance on the listed identity is the same identity
     let (_, body) = resolve(&env, "stance-tok", "farga_docs_pr").await;
     assert_eq!(body["status"], "resolved");
@@ -832,7 +876,9 @@ async fn refusals_and_failures_are_audited_with_the_right_outcome() {
     resolve(&env, OTHER, "farga_docs_pr").await; // refused by policy
     resolve(&env, OPTIMIZER, "farga_docs_pr").await; // GitHub 5xx -> 503
     let entries = env.audit.0.lock().unwrap().clone();
-    assert_eq!(entries.len(), 2);
+    // refused identity: only Denied (no attempt, it never reaches a mint);
+    // permitted identity: Attempt, then Unavailable when GitHub fails
+    assert_eq!(entries.len(), 3);
     assert!(
         matches!(
             entries[0].outcome,
@@ -844,10 +890,18 @@ async fn refusals_and_failures_are_audited_with_the_right_outcome() {
     assert!(
         matches!(
             entries[1].outcome,
-            gardian_core::types::AuditOutcome::Unavailable
+            gardian_core::types::AuditOutcome::Attempt
         ),
         "{:?}",
         entries[1].outcome
+    );
+    assert!(
+        matches!(
+            entries[2].outcome,
+            gardian_core::types::AuditOutcome::Unavailable
+        ),
+        "{:?}",
+        entries[2].outcome
     );
     assert!(entries.iter().all(|e| e.minted.is_none()));
     let all = serde_json::to_string(&entries).unwrap();
@@ -855,7 +909,7 @@ async fn refusals_and_failures_are_audited_with_the_right_outcome() {
 }
 
 #[tokio::test]
-async fn if_the_audit_cannot_be_written_no_token_is_returned() {
+async fn if_the_audit_cannot_be_written_github_is_not_even_contacted() {
     let (base, mock) = start_mock(Mode::Ok).await;
     let Some(mut env) = setup(&base, true).await else {
         return;
@@ -865,11 +919,72 @@ async fn if_the_audit_cannot_be_written_no_token_is_returned() {
     assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(
         !body.to_string().contains(TOKEN_VALUE),
-        "the minted token must not be returned"
+        "no token may be returned"
+    );
+    assert_eq!(
+        mock.hits.load(Ordering::SeqCst),
+        0,
+        "the attempt is audited first: with a dead audit sink nothing is minted at all"
+    );
+}
+
+#[tokio::test]
+async fn if_the_result_audit_fails_after_the_attempt_no_token_is_returned() {
+    let (base, mock) = start_mock(Mode::Ok).await;
+    let Some(mut env) = setup(&base, true).await else {
+        return;
+    };
+    let audit = Arc::new(FailAfterAttempt::default());
+    env.state.audit = audit.clone();
+    let (st, body) = resolve(&env, OPTIMIZER, "farga_docs_pr").await;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        !body.to_string().contains(TOKEN_VALUE),
+        "a minted token must not be returned when its result cannot be audited"
     );
     assert_eq!(
         mock.hits.load(Ordering::SeqCst),
         1,
-        "it was minted, but must be discarded"
+        "the attempt was recorded, so GitHub was called and the token discarded"
+    );
+    assert_eq!(
+        audit.0.lock().unwrap().len(),
+        1,
+        "only the attempt was recorded"
+    );
+}
+
+/// Static capabilities are untouched by the new audit behaviour: exactly one entry, and a dead
+/// audit sink still does not stop them (deliberate non-change).
+#[tokio::test]
+async fn static_capabilities_leave_exactly_one_entry_and_survive_a_dead_sink() {
+    let (base, mock) = start_mock(Mode::Ok).await;
+    let Some(mut env) = setup(&base, true).await else {
+        return;
+    };
+    let (st, body) = resolve(&env, OTHER, "github_access").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["status"], "resolved");
+    {
+        let entries = env.audit.0.lock().unwrap();
+        assert_eq!(entries.len(), 1, "no Attempt entry for a static capability");
+        assert!(matches!(
+            entries[0].outcome,
+            gardian_core::types::AuditOutcome::Resolved
+        ));
+        assert!(entries[0].minted.is_none());
+    }
+    env.state.audit = Arc::new(FailingAudit);
+    let (st, body) = resolve(&env, OTHER, "github_access").await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "a dead audit sink must not break static capabilities"
+    );
+    assert_eq!(body["status"], "resolved");
+    assert_eq!(
+        mock.hits.load(Ordering::SeqCst),
+        0,
+        "GitHub is never involved"
     );
 }

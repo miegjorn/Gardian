@@ -99,3 +99,62 @@ fn secret_values_are_never_printed_by_debug() {
     assert!(!format!("{v:?}").contains("super-secret-value"));
     assert!(!format!("{:?}", vec![v]).contains("super-secret-value"));
 }
+
+// ── policy addresses, duplicates and scope (Gardian#44) ──────────────────────────────────────
+
+fn with_policy(address: &str) -> String {
+    format!("{BASE}policies:\n  - address: \"{address}\"\n    allow: [c]\n")
+}
+
+#[test]
+fn malformed_policy_addresses_are_rejected_at_load() {
+    // each of these could never match a real agent address, silently leaving it on default-allow
+    for bad in [
+        "occitan/farga-writer+breaker", // a stance suffix is not part of the policy key
+        "occitan/farga-writer ",        // trailing space
+        " occitan/farga-writer",
+        "occitan//farga-writer",
+        "occitan/../farga-writer",
+        "/occitan/farga-writer",
+        "occitan/farga-writer/",
+        "",
+        "occitan/farga writer",
+        "occitan/farga-writer?",
+    ] {
+        assert!(load(&with_policy(bad)).is_err(), "{bad:?} must be rejected");
+    }
+    let long = "a".repeat(129);
+    assert!(load(&with_policy(&long)).is_err(), "over-long segment");
+    // well-formed addresses (including mixed case, which is a different identity) still load
+    for ok in [
+        "occitan/farga-writer",
+        "Occitan/Farga-Writer",
+        "a.b/c_d-e",
+        "x",
+    ] {
+        assert!(load(&with_policy(ok)).is_ok(), "{ok:?}");
+    }
+}
+
+#[test]
+fn a_duplicate_policy_for_one_address_is_rejected() {
+    let y = format!(
+        "{BASE}policies:\n  - address: a/b\n    allow: [c]\n  - address: a/b\n    allow: [c]\n"
+    );
+    assert!(
+        load(&y).is_err(),
+        "unioning duplicates would silently widen access"
+    );
+}
+
+#[test]
+fn scope_must_be_org_or_project() {
+    for bad in ["projet", "Org", "", "project ", "global"] {
+        let y = format!("capabilities:\n  c:\n    secrets: [k]\n    scope: \"{bad}\"\n");
+        assert!(load(&y).is_err(), "scope {bad:?}");
+    }
+    for ok in ["org", "project"] {
+        let y = format!("capabilities:\n  c:\n    secrets: [k]\n    scope: {ok}\n");
+        assert!(load(&y).is_ok(), "scope {ok:?}");
+    }
+}

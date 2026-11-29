@@ -184,7 +184,11 @@ impl OidcAuth {
             policy,
             jwks_url,
             max_ttl_seconds,
-            http: Client::new(),
+            http: Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .build()
+                .expect("static reqwest client config is valid"),
             cache: Arc::new(RwLock::new(JwksCache::new(ttl))),
         }
     }
