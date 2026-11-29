@@ -68,3 +68,12 @@ fn the_shipped_farga_docs_pr_is_narrow_and_only_the_optimizer_may_use_it() {
     assert!(!c.is_permitted("some/other", "farga_docs_pr"));
     assert!(!c.is_permitted("occitan/farga-optimizer", "farga_write"));
 }
+
+#[test]
+fn a_minting_capability_must_be_org_scoped() {
+    let ok = yaml(GOOD);
+    assert!(CapabilityConvention::from_yaml(&ok).is_ok());
+    let project = ok.replace("scope: org", "scope: project");
+    assert_ne!(ok, project);
+    assert!(CapabilityConvention::from_yaml(&project).is_err());
+}

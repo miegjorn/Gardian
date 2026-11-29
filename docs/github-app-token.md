@@ -240,7 +240,9 @@ capabilities (no `secrets_path`, not restricted) behave exactly as before.
   value stops the server at startup and fails `--check-config`. Only the host is logged. The client
   ignores proxy settings, does not follow redirects, and reads at most 64 KiB of response.
 - **Other HTTP clients:** the OpenBao clients ignore proxy settings and do not follow redirects, and
-  every client has connect and request timeouts. The OIDC JWKS client has timeouts **only**: it keeps
+  every HTTP client in the deployed `gardian-server` binary has connect and request timeouts (the
+  optional `gardian-vault` backend crate, which is not part of that binary, uses a default client).
+  The OIDC JWKS client has timeouts **only**: it keeps
   proxy settings and follows redirects on purpose, because an identity provider may legitimately
   redirect (for example http to https or to a canonical host).
 - **Load:** at most 4 mints run at once (others wait up to 5 s, then get a 503); OpenBao requests
@@ -282,9 +284,14 @@ Then the result: capability, caller address, token id, the shared `secret_paths`
 Neither contains the token or the private key. **If the result entry cannot be written, the token
 is not returned** (HTTP 500).
 
-> **Honest limit:** the production audit writer today is `StdoutAuditWriter`, whose `write` can never
-> fail, so those 500s are unreachable until a sink that can fail (a file, a remote writer) is used.
-> The behaviour is tested with a failing writer. An identity refused by policy never reaches the
+> **Honest limit:** the production audit writer today is `StdoutAuditWriter`, whose `write` never
+> returns an error (it uses `println!`, which would only panic if stdout were closed), so those 500s
+> are unreachable until a sink that can fail (a file, a remote writer) is used. The behaviour is
+> tested with failing writers, including one that accepts the `Attempt` and fails the result.
+>
+> **Reading the trail:** an `Attempt` entry with no following result for the same caller and
+> capability means the **outcome is unknown** (the process may have died after contacting GitHub, or
+> the result could not be written); a token may have been minted and is valid at GitHub for up to 1 h. An identity refused by policy never reaches the
 > attempt entry; it leaves only its `Denied` entry.
 **Deliberate non-change:** on the *static* resolve path (all pre-existing capabilities) a failed audit
 write is still only logged as a warning and the credentials are returned, so existing capabilities
@@ -309,7 +316,9 @@ Audit outcomes: `Attempt` (before a mint), `Resolved`, `Denied` (policy refusal)
   total) with no `+stance`, no spaces and no empty segments, and each address may appear only once;
   otherwise the file does not load (a policy that could never match would silently leave the identity
   on the default-allow path). Case matters: `Occitan/x` is not `occitan/x`.
-- `scope` must be `org` or `project`.
+- `scope` must be `org` or `project`, and a minting capability (`kind: github_app_token`) must be
+  `scope: org` (the project gate does not apply to org-wide App credentials, so the combination is
+  refused instead of letting two code paths disagree).
 - `requires_approval` is parsed but **never enforced** today; do not rely on it.
 - Addresses read back from a stored token record are re-validated, so a tampered record cannot
   smuggle a traversal address.

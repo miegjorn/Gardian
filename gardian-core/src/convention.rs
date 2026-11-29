@@ -91,6 +91,11 @@ fn validate_github_spec(cap: &str, def: &CapabilityDef) -> Result<()> {
     if def.secrets_path.is_none() {
         return Err(err("kind github_app_token requires `secrets_path`"));
     }
+    // Minting reads org-wide credentials; a project scope gate does not apply to it, so refuse the
+    // combination instead of leaving the two code paths to disagree.
+    if def.scope != "org" {
+        return Err(err("kind github_app_token requires `scope: org`"));
+    }
     for s in [
         &spec.app_id_secret,
         &spec.installation_id_secret,

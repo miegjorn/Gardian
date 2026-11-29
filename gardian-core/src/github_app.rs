@@ -374,6 +374,21 @@ mod tests {
     }
 
     #[test]
+    fn scheme_case_trailing_dots_and_ipv6_are_handled_strictly() {
+        // an upper-case scheme is still http: refused without the flag
+        assert!(validate_api_base("HTTP://127.0.0.1:9", false).is_err());
+        assert!(validate_api_base("HTTP://127.0.0.1:9", true).is_ok());
+        // "localhost." (trailing dot) is not accepted as loopback, flag or not
+        assert!(validate_api_base("http://localhost.:80", true).is_err());
+        assert!(validate_api_base("http://localhost.", false).is_err());
+        // IPv6 loopback only with the flag
+        assert!(validate_api_base("http://[::1]:8080", false).is_err());
+        assert!(validate_api_base("http://[::1]:8080", true).is_ok());
+        // https is fine in any case and without the flag
+        assert!(validate_api_base("HTTPS://API.GITHUB.COM", false).is_ok());
+    }
+
+    #[test]
     fn installation_token_debug_is_redacted() {
         let t = InstallationToken {
             token: "ghs_secret".into(),

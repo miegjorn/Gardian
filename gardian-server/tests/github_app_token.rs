@@ -234,6 +234,22 @@ impl AuditWriter for Capture {
     }
 }
 
+/// Succeeds for the `Attempt` entry and fails for every other entry (the result).
+#[derive(Default)]
+struct FailAfterAttempt(Mutex<Vec<AuditEntry>>);
+
+#[async_trait]
+impl AuditWriter for FailAfterAttempt {
+    async fn write(&self, e: AuditEntry) -> Result<()> {
+        if matches!(e.outcome, gardian_core::types::AuditOutcome::Attempt) {
+            self.0.lock().unwrap().push(e);
+            Ok(())
+        } else {
+            Err(GardianError::Io("disk full".into()))
+        }
+    }
+}
+
 /// An audit writer that always fails.
 struct FailingAudit;
 
@@ -830,6 +846,14 @@ async fn identity_variants_are_not_the_listed_identity() {
         );
     }
     assert_eq!(mock.hits.load(Ordering::SeqCst), 0);
+    // refused variants leave only a `Denied` entry: they never reach the attempt step
+    {
+        let entries = env.audit.0.lock().unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(entries
+            .iter()
+            .all(|e| matches!(e.outcome, gardian_core::types::AuditOutcome::Denied)));
+    }
     // a stance on the listed identity is the same identity
     let (_, body) = resolve(&env, "stance-tok", "farga_docs_pr").await;
     assert_eq!(body["status"], "resolved");
@@ -901,5 +925,66 @@ async fn if_the_audit_cannot_be_written_github_is_not_even_contacted() {
         mock.hits.load(Ordering::SeqCst),
         0,
         "the attempt is audited first: with a dead audit sink nothing is minted at all"
+    );
+}
+
+#[tokio::test]
+async fn if_the_result_audit_fails_after_the_attempt_no_token_is_returned() {
+    let (base, mock) = start_mock(Mode::Ok).await;
+    let Some(mut env) = setup(&base, true).await else {
+        return;
+    };
+    let audit = Arc::new(FailAfterAttempt::default());
+    env.state.audit = audit.clone();
+    let (st, body) = resolve(&env, OPTIMIZER, "farga_docs_pr").await;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        !body.to_string().contains(TOKEN_VALUE),
+        "a minted token must not be returned when its result cannot be audited"
+    );
+    assert_eq!(
+        mock.hits.load(Ordering::SeqCst),
+        1,
+        "the attempt was recorded, so GitHub was called and the token discarded"
+    );
+    assert_eq!(
+        audit.0.lock().unwrap().len(),
+        1,
+        "only the attempt was recorded"
+    );
+}
+
+/// Static capabilities are untouched by the new audit behaviour: exactly one entry, and a dead
+/// audit sink still does not stop them (deliberate non-change).
+#[tokio::test]
+async fn static_capabilities_leave_exactly_one_entry_and_survive_a_dead_sink() {
+    let (base, mock) = start_mock(Mode::Ok).await;
+    let Some(mut env) = setup(&base, true).await else {
+        return;
+    };
+    let (st, body) = resolve(&env, OTHER, "github_access").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["status"], "resolved");
+    {
+        let entries = env.audit.0.lock().unwrap();
+        assert_eq!(entries.len(), 1, "no Attempt entry for a static capability");
+        assert!(matches!(
+            entries[0].outcome,
+            gardian_core::types::AuditOutcome::Resolved
+        ));
+        assert!(entries[0].minted.is_none());
+    }
+    env.state.audit = Arc::new(FailingAudit);
+    let (st, body) = resolve(&env, OTHER, "github_access").await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "a dead audit sink must not break static capabilities"
+    );
+    assert_eq!(body["status"], "resolved");
+    assert_eq!(
+        mock.hits.load(Ordering::SeqCst),
+        0,
+        "GitHub is never involved"
     );
 }

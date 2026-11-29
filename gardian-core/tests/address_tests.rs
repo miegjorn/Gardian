@@ -157,3 +157,19 @@ fn deserialization_revalidates_the_address() {
         );
     }
 }
+
+#[test]
+fn length_caps_also_apply_through_deserialization() {
+    let ok = "a".repeat(128);
+    let long = "a".repeat(129);
+    let role = |r: &str| format!(r#"{{"Role":{{"role":"{r}","stance_override":null}}}}"#);
+    assert!(serde_json::from_str::<CompositionAddress>(&role(&format!("x/{ok}"))).is_ok());
+    assert!(serde_json::from_str::<CompositionAddress>(&role(&format!("x/{long}"))).is_err());
+    let stance =
+        |st: &str| format!(r#"{{"Composed":{{"project":"p","facet":null,"stance":"{st}"}}}}"#);
+    assert!(serde_json::from_str::<CompositionAddress>(&stance(&ok)).is_ok());
+    assert!(serde_json::from_str::<CompositionAddress>(&stance(&long)).is_err());
+    // the whole address is capped too (5 segments of 128 > 512)
+    let whole = (0..5).map(|_| ok.clone()).collect::<Vec<_>>().join("/");
+    assert!(serde_json::from_str::<CompositionAddress>(&role(&whole)).is_err());
+}
