@@ -190,16 +190,41 @@ impl CapabilityConvention {
             }
             validate_github_spec(name, def)?;
         }
+        for (name, def) in &file.capabilities {
+            // `scope: projet` would silently skip the project check
+            if !matches!(def.scope.as_str(), "org" | "project") {
+                return Err(GardianError::Convention(format!(
+                    "capability '{}': scope must be 'org' or 'project', got '{}'",
+                    name, def.scope
+                )));
+            }
+        }
         let mut policies: HashMap<String, Vec<String>> = HashMap::new();
         for p in file.policies {
+            // A policy that can never match (typo, `+stance`, space, case) would silently leave
+            // the address on the default-allow path, so the address must be well-formed...
+            if p.address.len() > crate::address::MAX_ADDRESS_LEN
+                || !p.address.split('/').all(valid_segment)
+            {
+                return Err(GardianError::Convention(format!(
+                    "invalid policy address '{}': use '/'-separated plain segments, no '+stance'",
+                    p.address
+                )));
+            }
+            // ... and listed once: two entries for one address would be unioned and widen access.
+            if policies.contains_key(&p.address) {
+                return Err(GardianError::Convention(format!(
+                    "duplicate policy for address '{}'",
+                    p.address
+                )));
+            }
             if let Some(unknown) = p.allow.iter().find(|c| !file.capabilities.contains_key(*c)) {
                 return Err(GardianError::Convention(format!(
                     "policy for '{}' allows undefined capability '{}'",
                     p.address, unknown
                 )));
             }
-            // Duplicate entries for one address are merged (union), never silently replaced.
-            policies.entry(p.address).or_default().extend(p.allow);
+            policies.insert(p.address, p.allow);
         }
         Ok(Self {
             capabilities: file.capabilities,
