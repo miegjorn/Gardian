@@ -196,7 +196,7 @@ To reuse the existing `guilhem-bot` App instead, change those three names in `ca
 `github-app-id`, `github-app-installation-id`, `github-app-private-key` (the paths Caissa already
 seeds). That is a YAML-only change (covered by a test) with a security caveat, see below.
 
-Optional env: `GARDIAN_GITHUB_API_URL` (default `https://api.github.com`; for GitHub Enterprise).
+Optional env: `GARDIAN_GITHUB_API_URL` (default `https://api.github.com`; for GitHub Enterprise; must be https, see the threat model).
 
 The config is validated at startup (`gardian-server --check-config` too): the capability needs a
 `github` section and a `secrets_path`; repository and permission names are checked; levels must be
@@ -209,6 +209,35 @@ capability with a `secrets_path` (or `restricted: true`) is therefore **default-
 address whose `policies:` entry lists it may resolve it. An identity with no policy, or with a
 policy that omits it, is refused *before* any secret is read or GitHub is contacted. Existing
 capabilities (no `secrets_path`, not restricted) behave exactly as before.
+
+## Threat model (read this before relying on the policy)
+
+- **The policy keys on a self-asserted address.** `POST /tokens` accepts *any* address from the
+  holder of the root bearer (`GARDIAN_ROOT_TOKEN`) and does not check it against the root token's
+  scope. So `policies:` decides what an *agent token for address X* may resolve, but nothing stops a
+  root-bearer holder from minting a token for `occitan/farga-optimizer` and resolving
+  `farga_docs_pr`. **The real control is who holds the root bearer**: keep it in the minter only
+  (see [farga-write-capability.md](./farga-write-capability.md)), never in a service. Anyone with the
+  bearer plus the API key can already do everything the policy would deny.
+- **What the policy does protect against:** a compromised *service* holding only its own agent
+  token, and an identity that has no entry or an entry that omits the capability. It also stops
+  an identity from reaching the App credentials through an unrestricted static capability, because
+  addresses are restricted to `[A-Za-z0-9._-]` segments (no `.`/`..`, `/`, `?`, `#`, `%`, NUL or
+  Unicode), the secret path is percent-encoded when it is sent to OpenBao, and dot segments are
+  refused outright.
+- **Reasons shown to callers are a deliberate choice.** The degraded `motd` tells the caller why
+  (`scope exceeded`, `secret not found`, `upstream rejected ...`). That is a small oracle: an
+  identity with no policy gets `scope exceeded` for a restricted capability but `secret not found`
+  for an unknown one, so it can tell that `farga_docs_pr` exists. We accept this: capability names are
+  not secret, the reasons are static strings, and clear reasons make operations much easier.
+- **Config is fail-closed.** `capabilities.yaml` rejects unknown fields (a typo such as `restriced:`
+  or `policy:` is an error, not a silently dropped restriction), duplicate keys and YAML merge keys.
+- **`GARDIAN_GITHUB_API_URL`** must be `https` with no credentials, query or fragment (plain http
+  only to loopback and only with `GARDIAN_GITHUB_API_ALLOW_HTTP_LOOPBACK=1`, for tests); a bad
+  value stops the server at startup and fails `--check-config`. Only the host is logged. The client
+  ignores proxy settings, does not follow redirects, and reads at most 64 KiB of response.
+- **Load:** at most 4 mints run at once (others wait up to 5 s, then get a 503); OpenBao requests
+  have a 10 s timeout. Real rate limiting is tracked in Gardian#41.
 
 ## What GitHub is asked for
 
@@ -238,9 +267,12 @@ a token, a key or an upstream error string is never placed in a response, a reas
 
 ## Audit
 
-Each mint writes one audit entry: capability, caller address, token id and a `minted` record with
-`provider`, `app_id`, `installation_id`, `repositories` and `permissions`. It never contains the
-token or the private key. Refusals are audited as `degraded` like other capabilities.
+Each mint writes one audit entry: capability, caller address, token id, the shared `secret_paths`
+read, and a `minted` record with `provider`, `app_id`, `installation_id`, `repositories` and
+`permissions`. It never contains the token or the private key. **If the audit entry cannot be
+written, the token is not returned** (HTTP 500; the minted token simply expires unused).
+Other outcomes are audited too: a policy refusal as `Denied`, a secret/upstream problem as
+`Degraded`, and a 503 as `Unavailable` (caller and capability are in the log line as well).
 
 ## Operations
 
