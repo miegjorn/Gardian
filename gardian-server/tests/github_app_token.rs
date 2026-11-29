@@ -31,6 +31,7 @@ const BODY_MARKER: &str = "SECRETBODY-must-never-be-echoed";
 // ── mock GitHub ──────────────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
 enum Mode {
     Ok,
     Unprocessable,
@@ -39,6 +40,15 @@ enum Mode {
     ServerError,
     BroaderPermissions,
     AllRepositories,
+    Forbidden,
+    TooManyRequests,
+    Redirect,
+    ExtraRepository,
+    MetadataWrite,
+    MissingSelection,
+    MissingRepositories,
+    EmptyPermissions,
+    Oversized,
 }
 
 #[derive(Default, Clone)]
@@ -50,6 +60,7 @@ struct Captured {
 
 struct Mock {
     hits: AtomicUsize,
+    redirected_hits: AtomicUsize,
     mode: Mutex<Option<Mode>>,
     last: Mutex<Option<Captured>>,
 }
@@ -98,6 +109,52 @@ async fn access_tokens(
             serde_json::json!({"contents":"write","pull_requests":"write"}),
             "all",
         ),
+        Mode::ExtraRepository => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "token": TOKEN_VALUE, "expires_at": expires,
+                "permissions": {"contents":"write","pull_requests":"write"},
+                "repository_selection": "selected",
+                "repositories": [{"name": "Farga"}, {"name": "Other"}],
+            })),
+        )
+            .into_response(),
+        Mode::MetadataWrite => ok(
+            serde_json::json!({"contents":"write","pull_requests":"write","metadata":"write"}),
+            "selected",
+        ),
+        Mode::MissingSelection => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "token": TOKEN_VALUE, "expires_at": expires,
+                "permissions": {"contents":"write","pull_requests":"write"},
+                "repositories": [{"name": "Farga"}],
+            })),
+        )
+            .into_response(),
+        Mode::MissingRepositories => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "token": TOKEN_VALUE, "expires_at": expires,
+                "permissions": {"contents":"write","pull_requests":"write"},
+                "repository_selection": "selected",
+            })),
+        )
+            .into_response(),
+        Mode::EmptyPermissions => ok(serde_json::json!({}), "selected"),
+        Mode::Oversized => (
+            StatusCode::CREATED,
+            format!("{{\"token\":\"{}\"}}", "x".repeat(200 * 1024)),
+        )
+            .into_response(),
+        Mode::Forbidden => (StatusCode::FORBIDDEN, BODY_MARKER).into_response(),
+        Mode::TooManyRequests => (StatusCode::TOO_MANY_REQUESTS, BODY_MARKER).into_response(),
+        Mode::Redirect => (
+            StatusCode::TEMPORARY_REDIRECT,
+            [("location", "/redirected")],
+            BODY_MARKER,
+        )
+            .into_response(),
         Mode::Unprocessable => (StatusCode::UNPROCESSABLE_ENTITY, BODY_MARKER).into_response(),
         Mode::Unauthorized => (StatusCode::UNAUTHORIZED, BODY_MARKER).into_response(),
         Mode::NotFound => (StatusCode::NOT_FOUND, BODY_MARKER).into_response(),
@@ -105,14 +162,21 @@ async fn access_tokens(
     }
 }
 
+async fn redirected(State(m): State<Arc<Mock>>) -> Response {
+    m.redirected_hits.fetch_add(1, Ordering::SeqCst);
+    (StatusCode::CREATED, "followed the redirect").into_response()
+}
+
 async fn start_mock(mode: Mode) -> (String, Arc<Mock>) {
     let mock = Arc::new(Mock {
         hits: AtomicUsize::new(0),
+        redirected_hits: AtomicUsize::new(0),
         mode: Mutex::new(Some(mode)),
         last: Mutex::new(None),
     });
     let app = Router::new()
         .route("/app/installations/:id/access_tokens", post(access_tokens))
+        .route("/redirected", post(redirected).get(redirected))
         .with_state(mock.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -170,6 +234,16 @@ impl AuditWriter for Capture {
     }
 }
 
+/// An audit writer that always fails.
+struct FailingAudit;
+
+#[async_trait]
+impl AuditWriter for FailingAudit {
+    async fn write(&self, _e: AuditEntry) -> Result<()> {
+        Err(GardianError::Io("disk full".into()))
+    }
+}
+
 struct Env {
     state: AppState,
     reads: Arc<AtomicUsize>,
@@ -183,6 +257,8 @@ const WRITER: &str = "writer-tok";
 
 async fn setup(api_base: &str, include_key: bool) -> Option<Env> {
     let pem = String::from_utf8(openssl(&["genrsa", "2048"], None).or_else(|| {
+        // A green run must never mean "zero assertions": CI must have openssl.
+        assert!(std::env::var("CI").is_err(), "openssl is required in CI");
         eprintln!("skipped: openssl not available");
         None
     })?)
@@ -231,6 +307,10 @@ async fn setup(api_base: &str, include_key: bool) -> Option<Env> {
         (OPTIMIZER, "occitan/farga-optimizer"),
         (OTHER, "other/thing"),
         (WRITER, "occitan/farga-writer"),
+        ("case-tok", "Occitan/Farga-Optimizer"),
+        ("facet-tok", "occitan/farga-optimizer/x"),
+        ("suffix-tok", "occitan/farga-optimizerx"),
+        ("stance-tok", "occitan/farga-optimizer+breaker"),
     ] {
         tokens
             .put_agent(
@@ -287,7 +367,9 @@ async fn mints_a_narrow_token_and_returns_the_agreed_shape() {
     let Some(env) = setup(&base, true).await else {
         return;
     };
+    let t0 = Utc::now().timestamp();
     let (st, body) = resolve(&env, OPTIMIZER, "farga_docs_pr").await;
+    let t1 = Utc::now().timestamp();
 
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "resolved");
@@ -603,5 +685,173 @@ async fn reusing_guilhem_bot_credentials_is_a_yaml_only_change() {
     assert_eq!(
         c.installation_id, "888",
         "uses the guilhem-bot installation id"
+    );
+}
+
+// ── mutation-resistance: each of these would pass if the corresponding check were removed ────
+
+#[tokio::test]
+async fn redirects_are_not_followed() {
+    let (base, mock) = start_mock(Mode::Redirect).await;
+    let Some(env) = setup(&base, true).await else {
+        return;
+    };
+    let (st, _) = resolve(&env, OPTIMIZER, "farga_docs_pr").await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        mock.redirected_hits.load(Ordering::SeqCst),
+        0,
+        "a redirect must not be followed"
+    );
+}
+
+#[tokio::test]
+async fn every_over_broad_or_incomplete_answer_is_refused() {
+    for mode in [
+        Mode::ExtraRepository,
+        Mode::MetadataWrite,
+        Mode::MissingSelection,
+        Mode::MissingRepositories,
+        Mode::EmptyPermissions,
+        Mode::Oversized,
+        Mode::Forbidden,
+        Mode::TooManyRequests,
+    ] {
+        let (base, _mock) = start_mock(mode).await;
+        let Some(env) = setup(&base, true).await else {
+            return;
+        };
+        let (st, body) = resolve(&env, OPTIMIZER, "farga_docs_pr").await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "mode {}", mode as u8);
+        assert!(
+            !body.to_string().contains(TOKEN_VALUE),
+            "the token must never be returned"
+        );
+    }
+}
+
+#[tokio::test]
+async fn padded_ids_and_crlf_keys_still_mint() {
+    let (base, mock) = start_mock(Mode::Ok).await;
+    let Some(mut env) = setup(&base, true).await else {
+        return;
+    };
+    let convention = CapabilityConvention::from_file(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../conventions/capabilities.yaml"),
+    )
+    .unwrap();
+    let map = HashMap::from([
+        (
+            "occitan/farga-github-app-id".to_string(),
+            " 12345\n".to_string(),
+        ),
+        (
+            "occitan/farga-github-app-installation-id".to_string(),
+            "777\r\n".to_string(),
+        ),
+        (
+            "occitan/farga-github-app-private-key".to_string(),
+            env.pem.replace('\n', "\r\n"),
+        ),
+    ]);
+    env.state.gardian = Arc::new(
+        Gardian::new_embedded(
+            Arc::new(ApiKeyAuth::new(vec![])),
+            Arc::new(Secrets {
+                map,
+                reads: env.reads.clone(),
+            }),
+            convention,
+            "occitan".into(),
+            3600,
+            300,
+        )
+        .with_github_api_base(&base),
+    );
+    let (st, body) = resolve(&env, OPTIMIZER, "farga_docs_pr").await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        mock.last.lock().unwrap().clone().unwrap().installation_id,
+        "777"
+    );
+}
+
+#[tokio::test]
+async fn identity_variants_are_not_the_listed_identity() {
+    let (base, mock) = start_mock(Mode::Ok).await;
+    let Some(env) = setup(&base, true).await else {
+        return;
+    };
+    // case, facet and suffix variants are different identities and are refused
+    for who in ["case-tok", "facet-tok", "suffix-tok"] {
+        let (_, body) = resolve(&env, who, "farga_docs_pr").await;
+        assert_eq!(body["status"], "degraded", "{who}");
+        assert!(
+            body["motd"].as_str().unwrap().contains("scope exceeded"),
+            "{who}"
+        );
+    }
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 0);
+    // a stance on the listed identity is the same identity
+    let (_, body) = resolve(&env, "stance-tok", "farga_docs_pr").await;
+    assert_eq!(body["status"], "resolved");
+    // addresses with spaces or traversal cannot even be constructed
+    for bad in [" occitan/farga-optimizer", "occitan/../farga-optimizer"] {
+        assert!(
+            bad.parse::<gardian_core::address::CompositionAddress>()
+                .is_err(),
+            "{bad:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn refusals_and_failures_are_audited_with_the_right_outcome() {
+    let (base, _mock) = start_mock(Mode::ServerError).await;
+    let Some(env) = setup(&base, true).await else {
+        return;
+    };
+    resolve(&env, OTHER, "farga_docs_pr").await; // refused by policy
+    resolve(&env, OPTIMIZER, "farga_docs_pr").await; // GitHub 5xx -> 503
+    let entries = env.audit.0.lock().unwrap().clone();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        matches!(
+            entries[0].outcome,
+            gardian_core::types::AuditOutcome::Denied
+        ),
+        "{:?}",
+        entries[0].outcome
+    );
+    assert!(
+        matches!(
+            entries[1].outcome,
+            gardian_core::types::AuditOutcome::Unavailable
+        ),
+        "{:?}",
+        entries[1].outcome
+    );
+    assert!(entries.iter().all(|e| e.minted.is_none()));
+    let all = serde_json::to_string(&entries).unwrap();
+    assert!(!all.contains(BODY_MARKER) && !all.contains(TOKEN_VALUE));
+}
+
+#[tokio::test]
+async fn if_the_audit_cannot_be_written_no_token_is_returned() {
+    let (base, mock) = start_mock(Mode::Ok).await;
+    let Some(mut env) = setup(&base, true).await else {
+        return;
+    };
+    env.state.audit = Arc::new(FailingAudit);
+    let (st, body) = resolve(&env, OPTIMIZER, "farga_docs_pr").await;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        !body.to_string().contains(TOKEN_VALUE),
+        "the minted token must not be returned"
+    );
+    assert_eq!(
+        mock.hits.load(Ordering::SeqCst),
+        1,
+        "it was minted, but must be discarded"
     );
 }

@@ -177,6 +177,8 @@ struct Oidc {
 impl Oidc {
     async fn setup(min_remaining: i64, store: Arc<dyn TokenStore>) -> Option<Self> {
         let Some(pem) = openssl(&["genrsa", "2048"], None) else {
+            // A green run must never mean "zero assertions": CI must have openssl.
+            assert!(std::env::var("CI").is_err(), "openssl is required in CI");
             eprintln!("skipped: openssl not available");
             return None;
         };

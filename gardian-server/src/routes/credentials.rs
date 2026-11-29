@@ -2,7 +2,7 @@ use crate::state::AppState;
 use axum::{extract::State, http::StatusCode, Json};
 use chrono::Utc;
 use gardian_core::audit::AuditEntry;
-use gardian_core::convention::CredentialResult;
+use gardian_core::convention::{CredentialResult, DegradationReason};
 use gardian_core::types::{AuditOutcome, CallerContext};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -70,8 +70,9 @@ pub async fn post_resolve(
             expires_at,
             audit,
         } => {
-            // One audit entry per mint: capability, App ID, repositories, permissions. Never the
-            // token or the key.
+            // One audit entry per mint: capability, App ID, repositories, permissions and the
+            // shared secret paths read. Never the token or the key. Fail closed: if the audit
+            // trail cannot be written the token is NOT returned (it simply expires unused).
             let entry = AuditEntry {
                 timestamp: Utc::now(),
                 caller: token.address.clone(),
@@ -80,12 +81,18 @@ pub async fn post_resolve(
                 },
                 capability: req.capability.clone(),
                 outcome: AuditOutcome::Resolved,
-                secret_paths: vec![],
+                secret_paths: audit.secret_paths.clone(),
                 token_id: token.id.clone(),
                 minted: Some(audit),
             };
             if let Err(e) = state.audit.write(entry).await {
-                tracing::warn!("audit write failed: {}", e);
+                tracing::error!(
+                    caller = %token.address,
+                    capability = %req.capability,
+                    "audit write failed; refusing to return a minted token: {}",
+                    e
+                );
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
             }
             Ok(Json(ResolveResponse {
                 status: "resolved".into(),
@@ -102,7 +109,14 @@ pub async fn post_resolve(
                     name: "gardian-server".into(),
                 },
                 capability: req.capability.clone(),
-                outcome: AuditOutcome::Degraded,
+                outcome: if caps
+                    .iter()
+                    .any(|c| matches!(c.reason, DegradationReason::ScopeExceeded))
+                {
+                    AuditOutcome::Denied
+                } else {
+                    AuditOutcome::Degraded
+                },
                 secret_paths: vec![],
                 token_id: token.id.clone(),
                 minted: None,
@@ -123,7 +137,28 @@ pub async fn post_resolve(
             }))
         }
         CredentialResult::Unavailable(err) => {
-            tracing::error!("credential resolution unavailable: {}", err);
+            // `err` carries only static reasons or backend errors, never a credential.
+            tracing::error!(
+                caller = %token.address,
+                capability = %req.capability,
+                "credential resolution unavailable: {}",
+                err
+            );
+            let entry = AuditEntry {
+                timestamp: Utc::now(),
+                caller: token.address.clone(),
+                caller_context: CallerContext::Daemon {
+                    name: "gardian-server".into(),
+                },
+                capability: req.capability.clone(),
+                outcome: AuditOutcome::Unavailable,
+                secret_paths: vec![],
+                token_id: token.id.clone(),
+                minted: None,
+            };
+            if let Err(e) = state.audit.write(entry).await {
+                tracing::warn!("audit write failed: {}", e);
+            }
             Err(StatusCode::SERVICE_UNAVAILABLE)
         }
     }
