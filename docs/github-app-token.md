@@ -239,6 +239,10 @@ capabilities (no `secrets_path`, not restricted) behave exactly as before.
   only to loopback and only with `GARDIAN_GITHUB_API_ALLOW_HTTP_LOOPBACK=1`, for tests); a bad
   value stops the server at startup and fails `--check-config`. Only the host is logged. The client
   ignores proxy settings, does not follow redirects, and reads at most 64 KiB of response.
+- **Other HTTP clients:** the OpenBao clients ignore proxy settings and do not follow redirects, and
+  every client has connect and request timeouts. The OIDC JWKS client has timeouts **only**: it keeps
+  proxy settings and follows redirects on purpose, because an identity provider may legitimately
+  redirect (for example http to https or to a canonical host).
 - **Load:** at most 4 mints run at once (others wait up to 5 s, then get a 503); OpenBao requests
   have a 10 s timeout. Real rate limiting is tracked in Gardian#41.
 
