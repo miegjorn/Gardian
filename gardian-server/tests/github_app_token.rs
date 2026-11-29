@@ -459,7 +459,7 @@ async fn audit_records_app_repo_and_permissions_but_never_the_token_or_key() {
         "{:?}",
         all[1].outcome
     );
-    let entries = vec![all[1].clone()];
+    let entries = [all[1].clone()];
     let m = entries[0].minted.as_ref().expect("mint must be audited");
     assert_eq!(m.provider, "github_app");
     assert_eq!(m.app_id, "12345");
