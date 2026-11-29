@@ -68,8 +68,15 @@ impl SecretPath {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SecretValue(pub String);
+
+/// Never print the value, so a `{:?}` in a log line or a panic message cannot leak a secret.
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretValue(<redacted>)")
+    }
+}
 
 pub type CredentialMap = std::collections::HashMap<String, SecretValue>;
 
@@ -85,4 +92,6 @@ pub enum AuditOutcome {
     Resolved,
     Degraded,
     Denied,
+    /// The credential could not be produced (upstream or store unavailable).
+    Unavailable,
 }

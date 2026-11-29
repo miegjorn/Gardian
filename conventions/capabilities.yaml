@@ -32,6 +32,29 @@ capabilities:
     secrets: [farga_api_token]
     scope: org
 
+  # Open a PR against miegjorn/Farga (docs/optimizer/proposals/): mints a short-lived (1 h) GitHub
+  # App installation token just in time from a DEDICATED minimal App (farga-optimizer-bot:
+  # Contents + Pull requests write, installed on Farga only, no webhook), limited to the Farga repository
+  # with contents:write and pull_requests:write. The App credentials are org-wide
+  # (secret/occitan/farga-github-app-*), so this capability is DEFAULT-DENY: only addresses whose
+  # `policies:` entry lists it can resolve it. Returns credentials.github_token + expires_at.
+  # To reuse the existing guilhem-bot App instead, change the three secret names below to
+  # github-app-id / github-app-installation-id / github-app-private-key (YAML only; see the caveat
+  # in docs/github-app-token.md: that App's key is also in the agent pods).
+  # See docs/github-app-token.md.
+  farga_docs_pr:
+    kind: github_app_token
+    scope: org
+    secrets_path: "{org}"
+    github:
+      app_id_secret: farga-github-app-id
+      installation_id_secret: farga-github-app-installation-id
+      private_key_secret: farga-github-app-private-key
+      repositories: [Farga]
+      permissions:
+        contents: write
+        pull_requests: write
+
 # Per-address allow-lists. An address listed here may resolve ONLY the capabilities named; every
 # other capability is denied with `scope exceeded` (status "degraded" on /credentials/resolve).
 # Addresses not listed keep the default behaviour. Requires a Gardian build that knows `policies`:
@@ -39,3 +62,5 @@ capabilities:
 policies:
   - address: occitan/farga-writer
     allow: [farga_write]
+  - address: occitan/farga-optimizer
+    allow: [farga_docs_pr]

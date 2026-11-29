@@ -6,6 +6,7 @@ pub mod chain;
 pub mod config;
 pub mod convention;
 pub mod error;
+pub mod github_app;
 pub mod refresh;
 pub mod token_store;
 pub mod types;

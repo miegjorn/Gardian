@@ -14,6 +14,7 @@ fn sample_entry() -> AuditEntry {
         outcome: AuditOutcome::Resolved,
         secret_paths: vec!["acme/org/jira/jira_email".into()],
         token_id: TokenId::new(),
+        minted: None,
     }
 }
 

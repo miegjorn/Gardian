@@ -18,6 +18,10 @@ async fn main() -> anyhow::Result<()> {
         match config::check(
             std::env::var("GARDIAN_CAPABILITIES_PATH").ok().as_deref(),
             std::env::var("GARDIAN_OIDC_POLICY_PATH").ok().as_deref(),
+            std::env::var("GARDIAN_GITHUB_API_URL").ok().as_deref(),
+            std::env::var("GARDIAN_GITHUB_API_ALLOW_HTTP_LOOPBACK")
+                .ok()
+                .as_deref(),
         ) {
             Ok(summary) => {
                 println!("{summary}");
@@ -70,9 +74,24 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(OidcAuth::new(policy, 3600))
     });
 
-    let gardian = Arc::new(Gardian::new_embedded(
-        auth, backend, convention, org, 3600, 300,
-    ));
+    let mut gardian = Gardian::new_embedded(auth, backend, convention, org, 3600, 300);
+    // GitHub App token minting talks to api.github.com unless overridden (GitHub Enterprise).
+    if let Some(base) = config::load_github_api_base(
+        std::env::var("GARDIAN_GITHUB_API_URL").ok().as_deref(),
+        std::env::var("GARDIAN_GITHUB_API_ALLOW_HTTP_LOOPBACK")
+            .ok()
+            .as_deref(),
+    )? {
+        // log the host only: never the full URL
+        let host = base
+            .split("//")
+            .nth(1)
+            .and_then(|r| r.split(['/', ':']).next())
+            .unwrap_or("?");
+        tracing::info!(host, "GitHub API base overridden");
+        gardian = gardian.with_github_api_base(&base);
+    }
+    let gardian = Arc::new(gardian);
     let audit = Arc::new(StdoutAuditWriter);
 
     // Token store — GARDIAN_TOKEN_STORE=openbao persists tokens in OpenBao KV (restart-safe,

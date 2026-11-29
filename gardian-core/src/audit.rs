@@ -6,6 +6,19 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// What a minting capability did, for audit. Never contains a token or a private key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MintedAudit {
+    /// `"github_app"`.
+    pub provider: String,
+    pub app_id: String,
+    pub installation_id: String,
+    pub repositories: Vec<String>,
+    pub permissions: std::collections::BTreeMap<String, String>,
+    /// The shared secret paths read to mint (paths only, never values).
+    pub secret_paths: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEntry {
     pub timestamp: DateTime<Utc>,
@@ -15,6 +28,9 @@ pub struct AuditEntry {
     pub outcome: AuditOutcome,
     pub secret_paths: Vec<String>, // paths accessed — never values
     pub token_id: TokenId,
+    /// Set when the credential was minted just in time (Gardian#39).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minted: Option<MintedAudit>,
 }
 
 /// Audit record for token administration: revocation (Gardian#20) and RootToken issuance

@@ -44,3 +44,60 @@ fn invalid_address_returns_error() {
     let result: Result<CompositionAddress, _> = "".parse();
     assert!(result.is_err());
 }
+
+// ── hostile addresses (they become secret paths and URL segments) ────────────────────────────
+
+#[test]
+fn hostile_addresses_are_rejected() {
+    for bad in [
+        "..",
+        ".",
+        "../x",
+        "x/..",
+        "x/../y",
+        "a/./b",
+        "a//b",
+        "/a",
+        "a/",
+        "a?b",
+        "a#b",
+        "a%2fb",
+        "%2e%2e",
+        "a/%2e%2e/b",
+        "a\0b",
+        "a b",
+        " a",
+        "a\n",
+        "\u{ff41}/b", // fullwidth 'a'
+        "\u{0430}/b", // cyrillic 'a'
+        "a\\b",
+        "a:b",
+        "a+b+c",
+        "a+",
+        "+x",
+        "a/b+",
+        "a/b+..",
+        "x/../farga-github-app-private-key?",
+        "occitan/../../etc/passwd",
+    ] {
+        let r: Result<CompositionAddress, _> = bad.parse();
+        assert!(r.is_err(), "{bad:?} must be rejected");
+    }
+}
+
+#[test]
+fn legitimate_addresses_still_parse() {
+    for ok in [
+        "fondament/app-architect",
+        "fondament/app-architect+breaker",
+        "acme-auth/auth+adversarial",
+        "occitan/farga-writer",
+        "occitan/farga-optimizer",
+        "project+stance",
+        "a.b/c_d-e",
+        "x",
+    ] {
+        let r: Result<CompositionAddress, _> = ok.parse();
+        assert!(r.is_ok(), "{ok:?} must parse");
+    }
+}
