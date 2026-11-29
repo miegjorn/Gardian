@@ -56,7 +56,7 @@ impl Gardian {
         mut self,
         base: &str,
         allow_loopback_http: bool,
-    ) -> Result<Self, &'static str> {
+    ) -> std::result::Result<Self, &'static str> {
         self.github = GithubAppMinter::try_new(base, allow_loopback_http)?;
         Ok(self)
     }
