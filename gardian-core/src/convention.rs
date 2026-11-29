@@ -19,6 +19,7 @@ pub enum CapabilityKind {
 /// Where the GitHub App credentials live (secret names under the capability's `secrets_path`) and
 /// what the minted token may do.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GithubAppSpec {
     pub app_id_secret: String,
     pub installation_id_secret: String,
@@ -30,6 +31,7 @@ pub struct GithubAppSpec {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CapabilityDef {
     #[serde(default)]
     pub secrets: Vec<String>,
@@ -63,9 +65,14 @@ impl CapabilityDef {
 /// A shared secret path must be a plain relative path: no empty or dot segments, so a config
 /// typo can never read outside the intended prefix.
 fn valid_segment(s: &str) -> bool {
+    crate::address::valid_path_segment(s)
+}
+
+/// Capability names are plain identifiers (this also rejects YAML merge keys such as `<<`).
+fn valid_capability_name(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 fn validate_github_spec(cap: &str, def: &CapabilityDef) -> Result<()> {
@@ -143,12 +150,14 @@ fn validate_secrets_path(cap: &str, path: &str) -> Result<()> {
 /// secrets that exist under their own path). Matching is exact on
 /// [`CompositionAddress::policy_key`](crate::address::CompositionAddress::policy_key).
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AddressPolicy {
     pub address: String,
     pub allow: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ConventionFile {
     capabilities: HashMap<String, CapabilityDef>,
     #[serde(default)]
@@ -163,8 +172,18 @@ pub struct CapabilityConvention {
 
 impl CapabilityConvention {
     pub fn from_yaml(yaml: &str) -> Result<Self> {
-        let file: ConventionFile =
+        // Parse into a generic value first: unlike a typed map, it rejects duplicate keys (a second
+        // `capabilities:` or a repeated capability name must never silently override the first).
+        let value: serde_yaml::Value =
             serde_yaml::from_str(yaml).map_err(|e| GardianError::Convention(e.to_string()))?;
+        let file: ConventionFile =
+            serde_yaml::from_value(value).map_err(|e| GardianError::Convention(e.to_string()))?;
+        if let Some(bad) = file.capabilities.keys().find(|n| !valid_capability_name(n)) {
+            return Err(GardianError::Convention(format!(
+                "invalid capability name '{}'",
+                bad
+            )));
+        }
         for (name, def) in &file.capabilities {
             if let Some(sp) = &def.secrets_path {
                 validate_secrets_path(name, sp)?;
@@ -217,12 +236,10 @@ impl CapabilityConvention {
         self.policies.len()
     }
 
-    /// `true` unless `policy_key` has a policy that does not list `capability`.
+    /// Alias of [`is_permitted`](Self::is_permitted). It used to fail open for restricted
+    /// capabilities; it now enforces default-deny so no caller can bypass it by using this name.
     pub fn is_allowed(&self, policy_key: &str, capability: &str) -> bool {
-        match self.policies.get(policy_key) {
-            Some(allow) => allow.iter().any(|c| c == capability),
-            None => true,
-        }
+        self.is_permitted(policy_key, capability)
     }
 
     pub fn all(&self) -> &HashMap<String, CapabilityDef> {

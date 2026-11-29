@@ -45,6 +45,8 @@ policies:
     allow: [shared_cap, gated_cap]
   - address: occitan/limited
     allow: [plain]
+  - address: occitan/nothing
+    allow: []
 "#;
 
 fn gardian() -> Gardian {
@@ -141,6 +143,27 @@ async fn stance_suffix_neither_bypasses_nor_breaks_the_policy() {
         CredentialResult::Resolved(_)
     ));
     assert_refused(resolve(&g, "occitan/consumerx", "shared_cap").await);
+}
+
+#[tokio::test]
+async fn an_empty_allow_list_refuses_everything_even_unrestricted_capabilities() {
+    let g = gardian();
+    for cap in ["plain", "shared_cap", "gated_cap"] {
+        assert_refused(resolve(&g, "occitan/nothing", cap).await);
+    }
+}
+
+#[tokio::test]
+async fn case_and_facet_variants_of_a_listed_identity_are_not_the_listed_identity() {
+    let g = gardian();
+    for variant in [
+        "Occitan/Consumer",
+        "occitan/Consumer",
+        "occitan/consumer/x",
+        "occitan/consumer-x",
+    ] {
+        assert_refused(resolve(&g, variant, "shared_cap").await);
+    }
 }
 
 #[tokio::test]
